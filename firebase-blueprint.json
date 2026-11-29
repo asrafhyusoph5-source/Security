@@ -15,7 +15,7 @@
     },
     "Device": {
       "title": "Device",
-      "description": "Registered protected Android device summary",
+      "description": "Registered protected Android device summary and non-secret command configuration",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string" },
@@ -29,6 +29,7 @@
         "flashlightOn": { "type": "boolean" },
         "alarmOn": { "type": "boolean" },
         "trustedNumbers": { "type": "array" },
+        "config": { "type": "object" },
         "fcmToken": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -63,6 +64,23 @@
         "success": { "type": "boolean" }
       },
       "required": ["ownerUid", "type", "timestamp", "details", "success"]
+    },
+    "RemoteCommand": {
+      "title": "RemoteCommand",
+      "description": "Real-time remote dashboard command queued for execution by ProtectionService",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["START_EMERGENCY", "STOP_EMERGENCY", "SIREN_ON", "SIREN_OFF", "FLASH_ON", "FLASH_OFF", "LOCATE_NOW", "SET_INTERVAL", "UPDATE_MESSAGE"]
+        },
+        "params": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["pending", "done", "failed"] },
+        "result": { "type": "string" },
+        "executedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "createdAt", "status"]
     }
   },
   "firestore": {
@@ -72,7 +90,7 @@
     },
     "/devices/{deviceId}": {
       "schema": "Device",
-      "description": "Protected device status and telemetry summary"
+      "description": "Protected device status, telemetry summary, and mirrored command config"
     },
     "/devices/{deviceId}/locations/{locationId}": {
       "schema": "LocationPoint",
@@ -80,7 +98,11 @@
     },
     "/devices/{deviceId}/events/{eventId}": {
       "schema": "SecurityEvent",
-      "description": "Audit log of SMS/FCM commands and PIN attempts"
+      "description": "Audit log of SMS/FCM/remote commands and PIN attempts"
+    },
+    "/devices/{deviceId}/commands/{commandId}": {
+      "schema": "RemoteCommand",
+      "description": "Remote web dashboard commands listened to by ProtectionService"
     }
   }
 }

@@ -21,11 +21,12 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
  * Plays a piercing, continuous dual-tone alarm siren over AudioAttributes.USAGE_ALARM
- * so it bypasses silent/vibrate mode, and continuously enforces maximum STREAM_ALARM volume.
+ * so it bypasses silent/vibrate mode, and enforces the configured STREAM_ALARM volume.
  */
 @Singleton
 class SirenController @Inject constructor(
@@ -39,25 +40,36 @@ class SirenController @Inject constructor(
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    @Volatile
+    private var activeVolumePercent: Int = 100
     private var savedAlarmVolume: Int? = null
 
-    fun startSiren() {
-        if (sirenJob?.isActive == true) return
+    fun startSiren(volumePercent: Int = 100) {
+        val clampedPercent = volumePercent.coerceIn(10, 100)
+        val volumeChanged = activeVolumePercent != clampedPercent
+        activeVolumePercent = clampedPercent
+
+        if (sirenJob?.isActive == true) {
+            if (volumeChanged) {
+                enforceTargetAlarmVolume(clampedPercent)
+            }
+            return
+        }
+
         _isPlaying.value = true
 
-        // Save previous volume once before overriding to max
         if (savedAlarmVolume == null) {
             savedAlarmVolume = runCatching {
                 audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
             }.getOrNull()
         }
 
-        raiseAlarmVolumeToMax()
+        enforceTargetAlarmVolume(clampedPercent)
 
-        // Volume watchdog: if thief presses hardware volume-down, immediately restore max alarm volume
+        // Volume watchdog: if someone presses volume-down, immediately restore target alarm volume
         volumeGuardJob = scope.launch {
             while (isActive) {
-                raiseAlarmVolumeToMax()
+                enforceTargetAlarmVolume(activeVolumePercent)
                 delay(400L)
             }
         }
@@ -66,7 +78,11 @@ class SirenController @Inject constructor(
             var track: AudioTrack? = null
             try {
                 val sampleRate = 22050
-                val pcmBuffer = generateDualToneSirenPcm(sampleRate = sampleRate, durationSeconds = 2)
+                val pcmBuffer = generateDualToneSirenPcm(
+                    sampleRate = sampleRate,
+                    durationSeconds = 2,
+                    gain = (clampedPercent / 100.0).coerceIn(0.15, 1.0)
+                )
                 val minBufBytes = AudioTrack.getMinBufferSize(
                     sampleRate,
                     AudioFormat.CHANNEL_OUT_MONO,
@@ -128,7 +144,7 @@ class SirenController @Inject constructor(
         }
     }
 
-    private fun raiseAlarmVolumeToMax() {
+    private fun enforceTargetAlarmVolume(volumePercent: Int) {
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             if (nm?.isNotificationPolicyAccessGranted == true &&
@@ -137,31 +153,33 @@ class SirenController @Inject constructor(
                 nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
             }
             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            val targetVol = ((maxVol * (volumePercent / 100f)).roundToInt()).coerceIn(1, maxVol)
             val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
-            if (currentVol < maxVol) {
-                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+            if (currentVol < targetVol || volumePercent < 100 && currentVol != targetVol) {
+                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
             }
         }.onFailure {
-            Log.w(TAG, "Failed raising alarm volume: ${it.message}")
+            Log.w(TAG, "Failed enforcing alarm volume: ${it.message}")
         }
     }
 
     /**
-     * Generates a 2-second swept high-decibel emergency siren waveform (700Hz <-> 1650Hz)
-     * with harmonics for strong audibility through small phone speakers.
+     * Generates a 2-second swept high-decibel emergency siren waveform (750Hz <-> 1650Hz).
      */
-    private fun generateDualToneSirenPcm(sampleRate: Int, durationSeconds: Int): ShortArray {
+    private fun generateDualToneSirenPcm(
+        sampleRate: Int,
+        durationSeconds: Int,
+        gain: Double
+    ): ShortArray {
         val totalSamples = sampleRate * durationSeconds
         val buffer = ShortArray(totalSamples)
         var phase = 0.0
         for (i in 0 until totalSamples) {
             val t = i.toDouble() / sampleRate
-            // 2 sweeps per second between 750 Hz and 1650 Hz
             val lfo = 0.5 * (1.0 + sin(2.0 * PI * 1.5 * t))
             val freq = 750.0 + (900.0 * lfo)
             phase += 2.0 * PI * freq / sampleRate
-            // Fundamental + 2nd harmonic clipped slightly for high perceived loudness
-            val raw = 0.78 * sin(phase) + 0.22 * sin(2.0 * phase)
+            val raw = (0.78 * sin(phase) + 0.22 * sin(2.0 * phase)) * gain
             buffer[i] = (raw.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
         }
         return buffer

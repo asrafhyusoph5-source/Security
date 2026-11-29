@@ -9,14 +9,18 @@ import com.security.app.data.model.DeviceDocument
 import com.security.app.data.model.EventType
 import com.security.app.data.model.ProtectionSettings
 import com.security.app.data.repository.SecurityRepository
+import com.security.app.data.security.CommandConfigStore
 import com.security.app.domain.CommandDispatcher
 import com.security.app.hardware.ConnectivityHelper
+import com.security.app.hardware.SirenController
 import com.security.app.ui.emergency.EmergencyLockActivity
 import com.security.app.ui.permissions.PermissionChecklist
 import com.security.app.ui.permissions.PermissionHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +38,7 @@ data class HomeUiState(
     val permissions: PermissionChecklist = PermissionChecklist(),
     val batteryPercent: Int = 100,
     val networkType: String = "WIFI",
+    val isSirenPlaying: Boolean = false,
     val testAlertFeedback: String? = null
 )
 
@@ -44,13 +49,16 @@ class HomeViewModel @Inject constructor(
     private val preferencesManager: PreferencesManager,
     private val securityRepository: SecurityRepository,
     private val connectivityHelper: ConnectivityHelper,
-    private val commandDispatcher: CommandDispatcher
+    private val commandDispatcher: CommandDispatcher,
+    private val sirenController: SirenController,
+    private val commandConfigStore: CommandConfigStore
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(
         runCatching { PermissionHelper.checkAll(context) }.getOrDefault(PermissionChecklist())
     )
     private val feedbackFlow = MutableStateFlow<String?>(null)
+    private var sirenTestJob: Job? = null
 
     private val deviceDocFlow = preferencesManager.settingsFlow
         .catch { emit(ProtectionSettings()) }
@@ -66,14 +74,16 @@ class HomeViewModel @Inject constructor(
         preferencesManager.settingsFlow.catch { emit(ProtectionSettings()) },
         deviceDocFlow,
         permissionsFlow,
+        sirenController.isPlaying,
         feedbackFlow
-    ) { settings, doc, perms, feedback ->
+    ) { settings, doc, perms, sirenPlaying, feedback ->
         HomeUiState(
             settings = settings,
             deviceDoc = doc,
             permissions = perms,
             batteryPercent = runCatching { connectivityHelper.getBatteryPercentage() }.getOrDefault(100),
             networkType = runCatching { connectivityHelper.getNetworkType() }.getOrDefault("NONE"),
+            isSirenPlaying = sirenPlaying,
             testAlertFeedback = feedback
         )
     }.catch {
@@ -89,6 +99,41 @@ class HomeViewModel @Inject constructor(
         runCatching { commandDispatcher.ensureProtectionServiceRunning() }
     }
 
+    fun toggleQuickSirenTest() {
+        sirenTestJob?.cancel()
+        if (sirenController.isPlaying.value) {
+            sirenController.stopSiren()
+            feedbackFlow.value = "Test siren stopped."
+            return
+        }
+        val volume = commandConfigStore.getConfig().sirenVolumePercent
+        sirenController.startSiren(volume)
+        feedbackFlow.value = "Testing siren at $volume% for 3 seconds..."
+        sirenTestJob = viewModelScope.launch {
+            delay(3_000L)
+            if (!preferencesManager.isEmergencyActiveSync()) {
+                sirenController.stopSiren()
+            }
+        }
+    }
+
+    fun triggerLocateMe() {
+        viewModelScope.launch {
+            if (!PermissionHelper.hasLocationForegroundPermission(context)) {
+                feedbackFlow.value = "Grant Precise GPS permission below to run Locate."
+                return@launch
+            }
+            commandDispatcher.dispatchLocateReply(
+                replyTarget = null,
+                source = "HOME_LOCATE_ME",
+                sendSms = false,
+                useDataIfAvailable = true,
+                notifyDashboard = true
+            )
+            feedbackFlow.value = "Fetching GPS fix and updating dashboard..."
+        }
+    }
+
     fun sendTestAlert() {
         viewModelScope.launch {
             runCatching {
@@ -101,7 +146,7 @@ class HomeViewModel @Inject constructor(
                         success = true
                     )
                     preferencesManager.recordLastSync()
-                    feedbackFlow.value = "Test alert logged to Firestore & synced."
+                    feedbackFlow.value = "Test alert synced to dashboard & activity log."
                 }
             }.onFailure {
                 feedbackFlow.value = "Queued offline: ${it.localizedMessage ?: "error"}"

@@ -56,7 +56,7 @@ import com.security.app.ui.permissions.PermissionHelper
 import com.security.app.ui.theme.CrimsonContainer
 import com.security.app.ui.theme.CrimsonPrimary
 import com.security.app.ui.theme.SecurityBlack
-import com.security.app.ui.theme.SecuritySurfaceElevated
+import com.security.app.ui.theme.SecuritySurface
 
 private data class OemGuideItem(
     val id: String,
@@ -74,22 +74,39 @@ fun OemBatteryGuideScreen(
 ) {
     val context = LocalContext.current
     val manufacturer = remember { Build.MANUFACTURER.lowercase() }
+    val isTranssion = remember { PermissionHelper.isTranssionDevice() }
 
     val guides = remember {
         listOf(
+            OemGuideItem(
+                id = "transsion",
+                title = "Tecno / Infinix / Itel (HiOS & XOS / Transsion)",
+                tag = if (isTranssion) "YOUR DEVICE" else "OEM",
+                steps = listOf(
+                    "Open Phone Master → Toolbox / App Management → Auto-start management → Enable 'Security'.",
+                    "Settings → Battery → Battery Optimization → All apps → Security → Select 'Don't optimize'.",
+                    "Settings → App management → Security → Battery usage → Choose 'Unrestricted' / 'Allow background activity'.",
+                    "Open Recents view, tap the down arrow / lock icon on Security so HiOS/XOS does not force-stop it when clearing RAM.",
+                    "If SMS or Overlay switches are greyed out on Android 14+, tap App Info → ⋮ (top right) → 'Allow restricted settings'."
+                ),
+                actionLabel = "Open Autostart / App Info",
+                launchAction = { ctx ->
+                    PermissionHelper.openTranssionAutostartOrAppSettings(ctx)
+                }
+            ),
             OemGuideItem(
                 id = "android13_15",
                 title = "Android 13, 14 & 15 Restrictions + Doze",
                 tag = "SYSTEM",
                 steps = listOf(
-                    "Restricted Settings (Android 13–15): If installed outside Play Store, open App Info → ⋮ (top right) → 'Allow restricted settings' so SMS & Notification permissions remain active.",
+                    "Restricted Settings (Android 13–15): If sideloaded, open App Info → ⋮ (top right) → 'Allow restricted settings' so SMS & Notification permissions remain active.",
                     "Doze & App Standby: Set Battery usage to 'Unrestricted' so background SMS triggers and location fixes are never deferred.",
                     "Full-Screen Intent (Android 14+): Ensure 'Display over other apps' and 'Notifications' are enabled so EmergencyLockActivity wakes over the lock screen.",
                     "Background Location: Set Location permission to 'Allow all the time'."
                 ),
                 actionLabel = "Open App Info Settings",
                 launchAction = { ctx ->
-                    runCatching { ctx.startActivity(PermissionHelper.appDetailsSettingsIntent(ctx)) }
+                    PermissionHelper.launchSafely(ctx, PermissionHelper.appDetailsSettingsIntent(ctx))
                 }
             ),
             OemGuideItem(
@@ -104,8 +121,7 @@ fun OemBatteryGuideScreen(
                 ),
                 actionLabel = "Open Battery Exemption",
                 launchAction = { ctx ->
-                    runCatching { ctx.startActivity(PermissionHelper.batteryOptimizationIntent(ctx)) }
-                        .onFailure { ctx.startActivity(PermissionHelper.appDetailsSettingsIntent(ctx)) }
+                    PermissionHelper.launchSafely(ctx, PermissionHelper.batteryOptimizationIntent(ctx))
                 }
             ),
             OemGuideItem(
@@ -120,8 +136,7 @@ fun OemBatteryGuideScreen(
                 ),
                 actionLabel = "Open Overlay / App Settings",
                 launchAction = { ctx ->
-                    runCatching { ctx.startActivity(PermissionHelper.overlayPermissionIntent(ctx)) }
-                        .onFailure { ctx.startActivity(PermissionHelper.appDetailsSettingsIntent(ctx)) }
+                    PermissionHelper.launchSafely(ctx, PermissionHelper.overlayPermissionIntent(ctx))
                 }
             ),
             OemGuideItem(
@@ -136,7 +151,10 @@ fun OemBatteryGuideScreen(
                 ),
                 actionLabel = "Open App Settings",
                 launchAction = { ctx ->
-                    runCatching { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))) }
+                    PermissionHelper.launchSafely(
+                        ctx,
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+                    )
                 }
             )
         )
@@ -144,7 +162,7 @@ fun OemBatteryGuideScreen(
 
     var expandedId by remember {
         mutableStateOf(
-            guides.firstOrNull { it.tag == "YOUR DEVICE" }?.id ?: "android13_15"
+            guides.firstOrNull { it.tag == "YOUR DEVICE" }?.id ?: "transsion"
         )
     }
 
@@ -152,7 +170,7 @@ fun OemBatteryGuideScreen(
         containerColor = SecurityBlack,
         topBar = {
             TopAppBar(
-                title = { Text("OEM & Android 13–15 Guide") },
+                title = { Text("OEM & Autostart Guide") },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("guide_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -200,7 +218,7 @@ fun OemBatteryGuideScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Aggressive OEM task killers can block background SMS receivers and GPS services. Follow the checklist for your device below.",
+                                    text = "Aggressive OEM task killers can pause background SMS receivers and GPS services. Follow the checklist for your device below.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -213,10 +231,10 @@ fun OemBatteryGuideScreen(
                     val expanded = expandedId == guide.id
                     Card(
                         shape = MaterialTheme.shapes.large,
-                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurface),
                         border = BorderStroke(
                             1.dp,
-                            if (expanded) CrimsonPrimary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline
+                            if (expanded) CrimsonPrimary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline
                         ),
                         modifier = Modifier
                             .fillMaxWidth()

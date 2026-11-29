@@ -1,41 +1,59 @@
 package com.security.app.domain
 
+import com.security.app.data.model.BuiltInCommandRole
+import com.security.app.data.model.CommandConfig
+import com.security.app.data.model.CommandProfile
+
 enum class SmsCommandType {
     STOLEN,
     STOP,
-    LOCATE
+    LOCATE,
+    CUSTOM
 }
 
 data class ParsedSmsCommand(
     val type: SmsCommandType,
+    val keyword: String,
+    val profile: CommandProfile,
     val pin: String?
 )
 
 /**
- * Pure parser and phone-number matcher for case-insensitive SMS commands:
- * - "STOLEN <PIN>" -> start emergency mode
- * - "STOP <PIN>" -> stop emergency mode
- * - "LOCATE <PIN>" -> send one location reply, no alarm
- * Malformed messages are returned as null and silently ignored.
+ * Pure parser and phone-number matcher for case-insensitive SMS commands driven by
+ * configurable CommandProfiles (defaults: STOLEN, STOP, LOCATE, plus custom commands such as
+ * ALARM, FLASH, SILENT, WIPEALERT).
+ * Malformed or disabled commands return null and are silently ignored.
  */
 object SmsCommandParser {
 
     private val commandRegex = Regex(
-        pattern = "^\\s*(STOLEN|STOP|LOCATE)(?:\\s+(\\S+))?\\s*$",
-        option = RegexOption.IGNORE_CASE
+        pattern = "^\\s*([A-Za-z0-9_-]{2,24})(?:\\s+(\\S+))?\\s*$"
     )
 
-    fun parse(body: String?): ParsedSmsCommand? {
+    fun parse(
+        body: String?,
+        profiles: List<CommandProfile> = CommandConfig.defaultCommandProfiles()
+    ): ParsedSmsCommand? {
         if (body.isNullOrBlank()) return null
         val match = commandRegex.matchEntire(body.trim()) ?: return null
-        val cmd = when (match.groupValues[1].uppercase()) {
-            "STOLEN" -> SmsCommandType.STOLEN
-            "STOP" -> SmsCommandType.STOP
-            "LOCATE" -> SmsCommandType.LOCATE
-            else -> return null
+        val keywordToken = match.groupValues[1].trim()
+        val matchedProfile = profiles.firstOrNull { profile ->
+            profile.enabled && profile.keyword.equals(keywordToken, ignoreCase = true)
+        } ?: return null
+
+        val cmdType = when (matchedProfile.role) {
+            BuiltInCommandRole.STOLEN -> SmsCommandType.STOLEN
+            BuiltInCommandRole.STOP -> SmsCommandType.STOP
+            BuiltInCommandRole.LOCATE -> SmsCommandType.LOCATE
+            BuiltInCommandRole.CUSTOM -> SmsCommandType.CUSTOM
         }
         val pin = match.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
-        return ParsedSmsCommand(type = cmd, pin = pin)
+        return ParsedSmsCommand(
+            type = cmdType,
+            keyword = matchedProfile.keyword.uppercase(),
+            profile = matchedProfile,
+            pin = pin
+        )
     }
 
     /**

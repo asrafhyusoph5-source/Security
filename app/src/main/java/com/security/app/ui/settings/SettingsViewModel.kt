@@ -8,6 +8,7 @@ import com.security.app.data.local.PreferencesManager
 import com.security.app.data.model.ProtectionSettings
 import com.security.app.data.repository.AuthRepository
 import com.security.app.data.repository.SecurityRepository
+import com.security.app.data.security.CommandConfigStore
 import com.security.app.data.security.PinManager
 import com.security.app.data.security.PinVerifyResult
 import com.security.app.service.ProtectionService
@@ -25,6 +26,7 @@ import javax.inject.Inject
 data class SettingsUiState(
     val settings: ProtectionSettings = ProtectionSettings(),
     val isBusy: Boolean = false,
+    val duplicateDevicesCount: Int? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -35,26 +37,70 @@ class SettingsViewModel @Inject constructor(
     private val preferencesManager: PreferencesManager,
     private val securityRepository: SecurityRepository,
     private val authRepository: AuthRepository,
-    private val pinManager: PinManager
+    private val pinManager: PinManager,
+    private val commandConfigStore: CommandConfigStore
 ) : ViewModel() {
 
-    private val transientState = MutableStateFlow(Triple(false, null as String?, null as String?))
+    private data class TransientState(
+        val isBusy: Boolean = false,
+        val duplicateCount: Int? = null,
+        val status: String? = null,
+        val error: String? = null
+    )
+
+    private val transientState = MutableStateFlow(TransientState())
 
     val uiState: StateFlow<SettingsUiState> = combine(
         preferencesManager.settingsFlow,
         transientState
-    ) { settings, (busy, status, err) ->
+    ) { settings, transient ->
         SettingsUiState(
             settings = settings,
-            isBusy = busy,
-            statusMessage = status,
-            errorMessage = err
+            isBusy = transient.isBusy,
+            duplicateDevicesCount = transient.duplicateCount,
+            statusMessage = transient.status,
+            errorMessage = transient.error
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = SettingsUiState()
     )
+
+    fun refreshDuplicateCount() {
+        viewModelScope.launch {
+            val deviceId = preferencesManager.getSettings().deviceId
+            if (deviceId.isBlank()) return@launch
+            securityRepository.countDuplicateDevices(deviceId).onSuccess { count ->
+                transientState.update { it.copy(duplicateCount = count) }
+            }
+        }
+    }
+
+    fun removeDuplicateDevices() {
+        viewModelScope.launch {
+            val deviceId = preferencesManager.getSettings().deviceId
+            if (deviceId.isBlank()) return@launch
+            transientState.update { it.copy(isBusy = true, error = null) }
+            securityRepository.removeDuplicateDevices(deviceId).fold(
+                onSuccess = { removed ->
+                    val msg = if (removed == 0) {
+                        "No duplicate device documents found."
+                    } else {
+                        "Removed $removed duplicate device registration(s)."
+                    }
+                    transientState.update {
+                        it.copy(isBusy = false, duplicateCount = 0, status = msg)
+                    }
+                },
+                onFailure = { e ->
+                    transientState.update {
+                        it.copy(isBusy = false, error = e.localizedMessage ?: "Failed cleaning duplicates.")
+                    }
+                }
+            )
+        }
+    }
 
     fun toggleFlashlight(enabled: Boolean) {
         viewModelScope.launch {
@@ -82,15 +128,23 @@ class SettingsViewModel @Inject constructor(
 
     fun setTrackingInterval(seconds: Int) {
         viewModelScope.launch {
-            preferencesManager.updateFeatureToggles(trackingIntervalSeconds = seconds)
-            transientState.value = Triple(false, "Tracking interval updated to ${seconds}s.", null)
+            val clamped = seconds.coerceIn(5, 120)
+            preferencesManager.updateFeatureToggles(trackingIntervalSeconds = clamped)
+            val updated = commandConfigStore.updateConfig { it.copy(gpsIntervalSeconds = clamped) }
+            val deviceId = preferencesManager.getSettings().deviceId
+            if (deviceId.isNotBlank()) {
+                securityRepository.syncDeviceConfig(deviceId, updated)
+            }
+            transientState.update {
+                it.copy(status = "Tracking interval updated to ${clamped}s.")
+            }
         }
     }
 
     fun updateLockMessage(message: String) {
         viewModelScope.launch {
             preferencesManager.updateLockScreenMessage(message)
-            transientState.value = Triple(false, "Lock-screen contact message updated.", null)
+            transientState.update { it.copy(status = "Lock-screen contact message updated.") }
         }
     }
 
@@ -98,20 +152,22 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val cleanedOwner = ownerPhone.trim()
             if (cleanedOwner.filter { it.isDigit() }.length < 4) {
-                transientState.value = Triple(false, null, "Enter a valid owner phone number.")
+                transientState.update { it.copy(error = "Enter a valid owner phone number.") }
                 return@launch
             }
-            transientState.value = Triple(true, null, null)
+            transientState.update { it.copy(isBusy = true, error = null) }
             val allTrusted = (listOf(cleanedOwner) + trustedNumbers).distinct()
             val settings = preferencesManager.getSettings()
             preferencesManager.updateTrustedNumbers(allTrusted, cleanedOwner)
             val result = securityRepository.updateDeviceSettings(settings.deviceId, cleanedOwner, allTrusted)
             result.fold(
                 onSuccess = {
-                    transientState.value = Triple(false, "Trusted contacts saved & synced.", null)
+                    transientState.update { it.copy(isBusy = false, status = "Trusted contacts saved & synced.") }
                 },
                 onFailure = { e ->
-                    transientState.value = Triple(false, null, e.localizedMessage ?: "Failed to sync contacts.")
+                    transientState.update {
+                        it.copy(isBusy = false, error = e.localizedMessage ?: "Failed to sync contacts.")
+                    }
                 }
             )
         }
@@ -119,32 +175,28 @@ class SettingsViewModel @Inject constructor(
 
     fun changePin(currentPin: String, newPin: String, confirmNewPin: String) {
         if (newPin.length !in 4..8 || !newPin.all { it.isDigit() }) {
-            transientState.value = Triple(false, null, "New PIN must be 4 to 8 digits.")
+            transientState.update { it.copy(error = "New PIN must be 4 to 8 digits.") }
             return
         }
         if (newPin != confirmNewPin) {
-            transientState.value = Triple(false, null, "New PINs do not match.")
+            transientState.update { it.copy(error = "New PINs do not match.") }
             return
         }
 
         when (val verify = pinManager.verifyPin(currentPin)) {
             PinVerifyResult.Success, PinVerifyResult.NotConfigured -> {
                 pinManager.setPin(newPin)
-                transientState.value = Triple(false, "Security PIN updated locally.", null)
+                transientState.update { it.copy(status = "Security PIN updated locally.") }
             }
             is PinVerifyResult.Invalid -> {
-                transientState.value = Triple(
-                    false,
-                    null,
-                    "Current PIN incorrect (${verify.attemptsRemaining} attempts remaining)."
-                )
+                transientState.update {
+                    it.copy(error = "Current PIN incorrect (${verify.attemptsRemaining} attempts remaining).")
+                }
             }
             is PinVerifyResult.LockedOut -> {
-                transientState.value = Triple(
-                    false,
-                    null,
-                    "PIN verification locked for ${verify.remainingSeconds}s after repeated failures."
-                )
+                transientState.update {
+                    it.copy(error = "PIN verification locked for ${verify.remainingSeconds}s after repeated failures.")
+                }
             }
         }
     }
@@ -158,17 +210,20 @@ class SettingsViewModel @Inject constructor(
 
     fun deleteDevice() {
         viewModelScope.launch {
-            transientState.value = Triple(true, null, null)
+            transientState.update { it.copy(isBusy = true, error = null) }
             val settings = preferencesManager.getSettings()
             runCatching { context.stopService(Intent(context, ProtectionService::class.java)) }
             val result = securityRepository.deleteDevice(settings.deviceId)
             result.fold(
                 onSuccess = {
                     pinManager.clearAll()
-                    transientState.value = Triple(false, "Device removed from protection.", null)
+                    commandConfigStore.clearAll()
+                    transientState.update { it.copy(isBusy = false, status = "Device removed from protection.") }
                 },
                 onFailure = { e ->
-                    transientState.value = Triple(false, null, e.localizedMessage ?: "Failed to delete device.")
+                    transientState.update {
+                        it.copy(isBusy = false, error = e.localizedMessage ?: "Failed to delete device.")
+                    }
                 }
             )
         }
@@ -176,25 +231,24 @@ class SettingsViewModel @Inject constructor(
 
     fun deleteAccount() {
         viewModelScope.launch {
-            transientState.value = Triple(true, null, null)
+            transientState.update { it.copy(isBusy = true, error = null) }
             runCatching { context.stopService(Intent(context, ProtectionService::class.java)) }
             val result = authRepository.deleteAccountAndAllData()
             result.fold(
                 onSuccess = {
-                    transientState.value = Triple(false, null, null)
+                    commandConfigStore.clearAll()
+                    transientState.update { it.copy(isBusy = false) }
                 },
                 onFailure = { e ->
-                    transientState.value = Triple(
-                        false,
-                        null,
-                        e.localizedMessage ?: "Account deletion failed."
-                    )
+                    transientState.update {
+                        it.copy(isBusy = false, error = e.localizedMessage ?: "Account deletion failed.")
+                    }
                 }
             )
         }
     }
 
     fun clearMessages() {
-        transientState.update { it.copy(second = null, third = null) }
+        transientState.update { it.copy(status = null, error = null) }
     }
 }

@@ -2,9 +2,15 @@ package com.security.app
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.security.app.data.local.PreferencesManager
+import com.security.app.data.model.BuiltInCommandRole
+import com.security.app.data.model.CommandProfile
+import com.security.app.data.security.CommandConfigStore
 import com.security.app.data.security.PinManager
 import com.security.app.data.security.PinVerifyResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,24 +38,64 @@ class SecurityAppRobolectricTest {
         val t0 = 1_000_000L
         assertTrue(pinManager.verifyPin("1234", t0) is PinVerifyResult.Success)
 
-        // 4 failed attempts return Invalid with remaining count
         for (attempt in 1..4) {
             val res = pinManager.verifyPin("0000", t0 + attempt * 1000L)
             assertTrue(res is PinVerifyResult.Invalid)
             assertEquals(5 - attempt, (res as PinVerifyResult.Invalid).attemptsRemaining)
         }
 
-        // 5th failure triggers 10-minute (600s) lockout
         val lockout = pinManager.verifyPin("0000", t0 + 5000L)
         assertTrue(lockout is PinVerifyResult.LockedOut)
         assertEquals(600L, (lockout as PinVerifyResult.LockedOut).remainingSeconds)
 
-        // Even correct PIN is rejected during lockout
         val duringLockout = pinManager.verifyPin("1234", t0 + 10_000L)
         assertTrue(duringLockout is PinVerifyResult.LockedOut)
 
-        // Succeeds after 10 minutes + 1s
         val afterLockout = pinManager.verifyPin("1234", t0 + 5000L + PinManager.LOCKOUT_DURATION_MS + 1000L)
         assertTrue(afterLockout is PinVerifyResult.Success)
+    }
+
+    @Test
+    fun `command config store validates keyword uniqueness and resets cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testPrefs = context.getSharedPreferences("test_cmd_vault", Context.MODE_PRIVATE)
+        val store = CommandConfigStore(testPrefs)
+        store.clearAll()
+
+        // Duplicate keyword rejected
+        assertNotNull(store.validateKeyword("stolen", "new_custom"))
+        assertNull(store.validateKeyword("ALARM", "new_custom"))
+
+        val added = store.upsertProfile(
+            CommandProfile(
+                id = "custom_alarm",
+                role = BuiltInCommandRole.CUSTOM,
+                keyword = "alarm",
+                siren = true
+            )
+        )
+        assertTrue(added.isSuccess)
+        assertTrue(added.getOrThrow().profiles.any { it.keyword == "ALARM" })
+
+        val updated = store.updateConfig {
+            it.copy(gpsIntervalSeconds = 200, sirenVolumePercent = 5, strobeSpeedLevel = 9)
+        }
+        assertEquals(120, updated.gpsIntervalSeconds)
+        assertEquals(10, updated.sirenVolumePercent)
+        assertEquals(3, updated.strobeSpeedLevel)
+
+        val reset = store.resetToDefaults()
+        assertEquals(3, reset.profiles.size)
+        assertEquals(10, reset.gpsIntervalSeconds)
+        assertEquals(100, reset.sirenVolumePercent)
+    }
+
+    @Test
+    fun `stable deviceId is deterministic across calls`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val first = PreferencesManager.computeStableDeviceId(context)
+        val second = PreferencesManager.computeStableDeviceId(context)
+        assertTrue(first.startsWith("dev_"))
+        assertEquals(first, second)
     }
 }

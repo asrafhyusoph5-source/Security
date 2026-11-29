@@ -1,5 +1,6 @@
 package com.security.app
 
+import com.security.app.data.model.CommandConfig
 import com.security.app.domain.SmsCommandParser
 import com.security.app.domain.SmsCommandType
 import org.junit.Assert.assertEquals
@@ -12,7 +13,7 @@ import org.junit.Test
 class SmsCommandParserTest {
 
     @Test
-    fun `parses case insensitive commands with pin`() {
+    fun `parses case insensitive default commands with pin`() {
         val stolen = SmsCommandParser.parse("  stolen 1234 ")
         assertNotNull(stolen)
         assertEquals(SmsCommandType.STOLEN, stolen?.type)
@@ -27,6 +28,33 @@ class SmsCommandParserTest {
         assertNotNull(locate)
         assertEquals(SmsCommandType.LOCATE, locate?.type)
         assertEquals("0000", locate?.pin)
+    }
+
+    @Test
+    fun `parses user-defined custom command profiles and ignores disabled ones`() {
+        val profiles = CommandConfig.defaultCommandProfiles() + CommandConfig.presetTemplates()
+        val alarm = SmsCommandParser.parse("alarm 4321", profiles)
+        assertNotNull(alarm)
+        assertEquals(SmsCommandType.CUSTOM, alarm?.type)
+        assertEquals("ALARM", alarm?.keyword)
+        assertTrue(alarm?.profile?.siren == true)
+        assertFalse(alarm?.profile?.flashlightSos == true)
+
+        val flash = SmsCommandParser.parse("FLASH 4321", profiles)
+        assertNotNull(flash)
+        assertTrue(flash?.profile?.flashlightSos == true)
+        assertFalse(flash?.profile?.siren == true)
+
+        val silent = SmsCommandParser.parse("SiLeNt 4321", profiles)
+        assertNotNull(silent)
+        assertTrue(silent?.profile?.gpsTracking == true)
+        assertFalse(silent?.profile?.siren == true)
+        assertFalse(silent?.profile?.lockScreenMessage == true)
+
+        val disabledProfiles = profiles.map {
+            if (it.keyword == "ALARM") it.copy(enabled = false) else it
+        }
+        assertNull(SmsCommandParser.parse("ALARM 4321", disabledProfiles))
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.security.app.ui.emergency
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColor
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -44,8 +45,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -59,7 +63,7 @@ import com.security.app.ui.theme.CrimsonDeep
 import com.security.app.ui.theme.CrimsonPrimary
 import com.security.app.ui.theme.PureWhite
 import com.security.app.ui.theme.SecurityBlack
-import com.security.app.ui.theme.SecuritySurfaceElevated
+import com.security.app.ui.theme.SecuritySurface
 
 @Composable
 fun EmergencyLockScreen(
@@ -67,6 +71,7 @@ fun EmergencyLockScreen(
     viewModel: EmergencyViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val haptics = LocalHapticFeedback.current
 
     // Prevent hardware/gesture back from dismissing the theft lock screen without PIN
     BackHandler(enabled = true) { }
@@ -74,6 +79,12 @@ fun EmergencyLockScreen(
     LaunchedEffect(state.isDisarmed) {
         if (state.isDisarmed) {
             onDisarmed()
+        }
+    }
+
+    LaunchedEffect(state.errorText) {
+        if (!state.errorText.isNullOrBlank()) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         }
     }
 
@@ -87,11 +98,29 @@ fun EmergencyLockScreen(
         ),
         label = "pulse_border"
     )
+    val glowAlpha by pulseTransition.animateFloat(
+        initialValue = 0.14f,
+        targetValue = 0.36f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_glow"
+    )
 
-    Scaffold(containerColor = Color(0xFF120305)) { innerPadding ->
+    Scaffold(containerColor = SecurityBlack) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            CrimsonPrimary.copy(alpha = glowAlpha),
+                            SecurityBlack,
+                            CrimsonDeep.copy(alpha = glowAlpha * 0.8f)
+                        )
+                    )
+                )
                 .padding(innerPadding)
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
@@ -106,7 +135,7 @@ fun EmergencyLockScreen(
                 // Warning Banner
                 Card(
                     shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = CrimsonContainer.copy(alpha = 0.8f)),
+                    colors = CardDefaults.cardColors(containerColor = CrimsonContainer.copy(alpha = 0.85f)),
                     border = BorderStroke(2.dp, borderColor),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -124,7 +153,7 @@ fun EmergencyLockScreen(
                         Text(
                             text = "THIS PHONE HAS BEEN REPORTED STOLEN.",
                             style = MaterialTheme.typography.headlineMedium,
-                            color = CrimsonBright,
+                            color = PureWhite,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
                         )
@@ -132,14 +161,14 @@ fun EmergencyLockScreen(
                         Text(
                             text = "The owner is tracking this device. Please return it.",
                             style = MaterialTheme.typography.titleMedium,
-                            color = PureWhite,
+                            color = CrimsonBright,
                             textAlign = TextAlign.Center
                         )
                         if (state.lockScreenMessage.isNotBlank()) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Surface(
-                                color = SecurityBlack.copy(alpha = 0.65f),
-                                shape = MaterialTheme.shapes.small,
+                                color = SecurityBlack.copy(alpha = 0.72f),
+                                shape = MaterialTheme.shapes.medium,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
@@ -185,7 +214,7 @@ fun EmergencyLockScreen(
                             "ENTER OWNER PIN TO SILENCE & DISARM"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (state.lockoutSecondsRemaining > 0L) CrimsonBright else PureWhite.copy(alpha = 0.8f)
+                        color = if (state.lockoutSecondsRemaining > 0L) CrimsonBright else PureWhite.copy(alpha = 0.85f)
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -202,7 +231,7 @@ fun EmergencyLockScreen(
                                 modifier = Modifier
                                     .size(14.dp)
                                     .clip(CircleShape)
-                                    .background(if (filled) CrimsonBright else PureWhite.copy(alpha = 0.25f))
+                                    .background(if (filled) CrimsonPrimary else PureWhite.copy(alpha = 0.25f))
                             )
                         }
                     }
@@ -237,7 +266,10 @@ fun EmergencyLockScreen(
                                 KeypadDigitButton(
                                     label = digit.toString(),
                                     enabled = !keypadDisabled,
-                                    onClick = { viewModel.appendDigit(digit) },
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.appendDigit(digit)
+                                    },
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("pin_key_$digit")
@@ -250,7 +282,10 @@ fun EmergencyLockScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = viewModel::backspace,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.backspace()
+                            },
                             enabled = !keypadDisabled && state.enteredPin.isNotEmpty(),
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier
@@ -264,14 +299,20 @@ fun EmergencyLockScreen(
                         KeypadDigitButton(
                             label = "0",
                             enabled = !keypadDisabled,
-                            onClick = { viewModel.appendDigit('0') },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.appendDigit('0')
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("pin_key_0")
                         )
 
                         Button(
-                            onClick = viewModel::submitPin,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.submitPin()
+                            },
                             enabled = !keypadDisabled && state.enteredPin.length >= 4,
                             colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                             shape = MaterialTheme.shapes.medium,
@@ -301,7 +342,7 @@ private fun KeypadDigitButton(
         enabled = enabled,
         shape = MaterialTheme.shapes.medium,
         colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = SecuritySurfaceElevated,
+            containerColor = SecuritySurface,
             contentColor = PureWhite
         ),
         modifier = modifier.height(60.dp)
@@ -321,7 +362,7 @@ private fun StatusPill(
     active: Boolean
 ) {
     Surface(
-        color = if (active) CrimsonContainer else SecuritySurfaceElevated,
+        color = if (active) CrimsonContainer else SecuritySurface,
         shape = CircleShape,
         border = BorderStroke(
             1.dp,

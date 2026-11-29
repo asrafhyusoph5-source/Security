@@ -1,6 +1,8 @@
 package com.security.app.data.repository
 
+import android.location.Location
 import android.os.Build
+import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -8,11 +10,14 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import com.security.app.data.local.PreferencesManager
+import com.security.app.data.model.CommandConfig
 import com.security.app.data.model.DeviceDocument
 import com.security.app.data.model.DeviceStatus
 import com.security.app.data.model.EventType
 import com.security.app.data.model.LocationPoint
+import com.security.app.data.model.RemoteCommand
 import com.security.app.data.model.SecurityEvent
+import com.security.app.data.security.CommandConfigStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -26,10 +31,11 @@ class SecurityRepository @Inject constructor(
     private val firestore: FirebaseFirestore,
     private val firebaseAuth: FirebaseAuth,
     private val firebaseMessaging: FirebaseMessaging,
-    private val preferencesManager: PreferencesManager
+    private val preferencesManager: PreferencesManager,
+    private val commandConfigStore: CommandConfigStore
 ) {
     private fun requireUid(): String =
-        firebaseAuth.currentUser?.uid?.takeIf { it.isNotBlank() }
+        runCatching { firebaseAuth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Owner must be signed in")
 
     suspend fun createUserProfile(uid: String, email: String, phone: String): Result<Unit> {
@@ -61,11 +67,10 @@ class SecurityRepository @Inject constructor(
         networkType: String
     ): Result<Unit> {
         val uid = runCatching { requireUid() }.getOrElse { return Result.failure(it) }
-        val email = firebaseAuth.currentUser?.email.orEmpty()
+        val email = runCatching { firebaseAuth.currentUser?.email.orEmpty() }.getOrDefault("")
         val fcmToken = runCatching { firebaseMessaging.token.await() }.getOrNull()
 
         return try {
-            // Update user phone & profile
             val userPath = "users/$uid"
             val userDoc = firestore.document(userPath).get().await()
             val userPayload = mutableMapOf<String, Any>(
@@ -82,6 +87,7 @@ class SecurityRepository @Inject constructor(
             val devicePath = "devices/$deviceId"
             val existingDevice = firestore.document(devicePath).get().await()
             val modelName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            val configMap = commandConfigStore.getConfig().toFirestoreConfigMap()
             val devicePayload = mutableMapOf<String, Any>(
                 "ownerUid" to uid,
                 "name" to deviceName.trim(),
@@ -92,7 +98,8 @@ class SecurityRepository @Inject constructor(
                 "networkType" to networkType,
                 "flashlightOn" to false,
                 "alarmOn" to false,
-                "trustedNumbers" to trustedNumbers.map { it.trim() }.filter { it.isNotEmpty() }.take(20)
+                "trustedNumbers" to trustedNumbers.map { it.trim() }.filter { it.isNotEmpty() }.take(20),
+                "config" to configMap
             )
             if (!fcmToken.isNullOrBlank()) {
                 devicePayload["fcmToken"] = fcmToken
@@ -105,7 +112,7 @@ class SecurityRepository @Inject constructor(
             logEvent(
                 deviceId = deviceId,
                 type = EventType.DEVICE_REGISTERED,
-                details = "Device '$deviceName' registered for anti-theft protection",
+                details = "Device '$deviceName' registered ($deviceId)",
                 success = true
             )
             preferencesManager.recordLastSync()
@@ -114,6 +121,29 @@ class SecurityRepository @Inject constructor(
             throw ce
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "devices/$deviceId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncDeviceConfig(deviceId: String, config: CommandConfig): Result<Unit> {
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
+        if (uid.isNullOrBlank() || deviceId.isBlank()) {
+            return Result.failure(IllegalStateException("Missing auth or deviceId"))
+        }
+        val path = "devices/$deviceId"
+        return try {
+            val payload = mapOf(
+                "ownerUid" to uid,
+                "config" to config.toFirestoreConfigMap(),
+                "lastSeen" to FieldValue.serverTimestamp()
+            )
+            firestore.document(path).set(payload, SetOptions.merge()).await()
+            preferencesManager.recordLastSync()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -133,11 +163,13 @@ class SecurityRepository @Inject constructor(
                 SetOptions.merge()
             ).await()
 
-            firestore.document("devices/$deviceId").update(
+            firestore.document("devices/$deviceId").set(
                 mapOf(
+                    "ownerUid" to uid,
                     "trustedNumbers" to trustedNumbers.map { it.trim() }.filter { it.isNotEmpty() }.take(20),
                     "lastSeen" to FieldValue.serverTimestamp()
-                )
+                ),
+                SetOptions.merge()
             ).await()
             logEvent(
                 deviceId = deviceId,
@@ -156,17 +188,18 @@ class SecurityRepository @Inject constructor(
     }
 
     suspend fun updateFcmToken(token: String) {
-        val uid = firebaseAuth.currentUser?.uid ?: return
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull() ?: return
         val settings = preferencesManager.getSettings()
         if (!settings.deviceRegistered || settings.deviceId.isBlank()) return
         val path = "devices/${settings.deviceId}"
         try {
-            firestore.document(path).update(
+            firestore.document(path).set(
                 mapOf(
                     "ownerUid" to uid,
                     "fcmToken" to token,
                     "lastSeen" to FieldValue.serverTimestamp()
-                )
+                ),
+                SetOptions.merge()
             ).await()
         } catch (ce: CancellationException) {
             throw ce
@@ -181,26 +214,37 @@ class SecurityRepository @Inject constructor(
         battery: Int,
         networkType: String,
         flashlightOn: Boolean,
-        alarmOn: Boolean
+        alarmOn: Boolean,
+        lastLocation: Location? = null
     ): Result<Unit> {
-        val uid = firebaseAuth.currentUser?.uid
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank() || deviceId.isBlank()) {
             return Result.failure(IllegalStateException("Missing auth or deviceId"))
         }
         val path = "devices/$deviceId"
         return try {
-            val payload = mapOf(
-                "ownerUid" to uid,
-                "status" to status.value,
-                "lastSeen" to FieldValue.serverTimestamp(),
-                "battery" to battery.coerceIn(0, 100),
-                "networkType" to networkType,
-                "flashlightOn" to flashlightOn,
-                "alarmOn" to alarmOn
-            )
-            // Use set(merge) so offline writes queue cleanly even if doc cache isn't warm
+            val payload = buildMap<String, Any> {
+                put("ownerUid", uid)
+                put("status", status.value)
+                put("lastSeen", FieldValue.serverTimestamp())
+                put("battery", battery.coerceIn(0, 100))
+                put("networkType", networkType)
+                put("flashlightOn", flashlightOn)
+                put("alarmOn", alarmOn)
+                if (lastLocation != null) {
+                    put(
+                        "lastLocation",
+                        mapOf(
+                            "lat" to lastLocation.latitude,
+                            "lng" to lastLocation.longitude,
+                            "accuracy" to lastLocation.accuracy.toDouble(),
+                            "timestamp" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
             firestore.document(path).set(payload, SetOptions.merge()).await()
-            preferencesManager.recordLastSync()
+            preferencesManager.recordLastSync(lastLocation?.latitude, lastLocation?.longitude)
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -226,7 +270,7 @@ class SecurityRepository @Inject constructor(
         flashlightOn: Boolean,
         alarmOn: Boolean
     ) {
-        val uid = firebaseAuth.currentUser?.uid
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank() || deviceId.isBlank()) return
 
         val locPayload = mapOf(
@@ -278,7 +322,7 @@ class SecurityRepository @Inject constructor(
         sender: String? = null,
         success: Boolean = true
     ) {
-        val uid = firebaseAuth.currentUser?.uid
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank() || deviceId.isBlank()) return
 
         val payload = buildMap<String, Any> {
@@ -299,7 +343,7 @@ class SecurityRepository @Inject constructor(
     }
 
     fun observeDevice(deviceId: String): Flow<DeviceDocument?> = callbackFlow {
-        val uid = firebaseAuth.currentUser?.uid
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank() || deviceId.isBlank()) {
             trySend(null)
             close()
@@ -313,14 +357,20 @@ class SecurityRepository @Inject constructor(
                     close(error)
                     return@addSnapshotListener
                 }
-                val doc = snapshot?.takeIf { it.exists() }?.toObject(DeviceDocument::class.java)
+                val doc = runCatching {
+                    snapshot?.takeIf { it.exists() }?.toObject(DeviceDocument::class.java)
+                }.getOrNull()
                 trySend(doc)
             }
         awaitClose { registration.remove() }
     }
 
+    /**
+     * Queries events ordered by timestamp ONLY (no ownerUid filter inside subcollection)
+     * so no composite Firestore index is required (fixes FAILED_PRECONDITION).
+     */
     fun observeEvents(deviceId: String, limit: Long = 50L): Flow<List<SecurityEvent>> = callbackFlow {
-        val uid = firebaseAuth.currentUser?.uid
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank() || deviceId.isBlank()) {
             trySend(emptyList())
             close()
@@ -328,7 +378,6 @@ class SecurityRepository @Inject constructor(
         }
         val path = "devices/$deviceId/events"
         val registration = firestore.collection(path)
-            .whereEqualTo("ownerUid", uid)
             .orderBy("timestamp", Query.Direction.DESCENDING)
             .limit(limit)
             .addSnapshotListener { snapshot, error ->
@@ -338,15 +387,21 @@ class SecurityRepository @Inject constructor(
                     return@addSnapshotListener
                 }
                 val events = snapshot?.documents
-                    ?.mapNotNull { it.toObject(SecurityEvent::class.java) }
+                    ?.mapNotNull { doc ->
+                        runCatching { doc.toObject(SecurityEvent::class.java) }.getOrNull()
+                    }
                     .orEmpty()
                 trySend(events)
             }
         awaitClose { registration.remove() }
     }
 
+    /**
+     * Queries locations ordered by timestamp ONLY (no ownerUid filter inside subcollection)
+     * so no composite Firestore index is required (fixes FAILED_PRECONDITION).
+     */
     fun observeRecentLocations(deviceId: String, limit: Long = 20L): Flow<List<LocationPoint>> = callbackFlow {
-        val uid = firebaseAuth.currentUser?.uid
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank() || deviceId.isBlank()) {
             trySend(emptyList())
             close()
@@ -354,7 +409,6 @@ class SecurityRepository @Inject constructor(
         }
         val path = "devices/$deviceId/locations"
         val registration = firestore.collection(path)
-            .whereEqualTo("ownerUid", uid)
             .orderBy("timestamp", Query.Direction.DESCENDING)
             .limit(limit)
             .addSnapshotListener { snapshot, error ->
@@ -364,17 +418,133 @@ class SecurityRepository @Inject constructor(
                     return@addSnapshotListener
                 }
                 val points = snapshot?.documents
-                    ?.mapNotNull { it.toObject(LocationPoint::class.java) }
+                    ?.mapNotNull { doc ->
+                        runCatching { doc.toObject(LocationPoint::class.java) }.getOrNull()
+                    }
                     .orEmpty()
                 trySend(points)
             }
         awaitClose { registration.remove() }
     }
 
-    suspend fun deleteDevice(deviceId: String): Result<Unit> {
+    /**
+     * Real-time listener on devices/{deviceId}/commands for web dashboard remote actions.
+     * Uses single equality filter on "status" without composite orderBy to avoid index requirements.
+     */
+    fun observePendingCommands(deviceId: String): Flow<List<RemoteCommand>> = callbackFlow {
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
+        if (uid.isNullOrBlank() || deviceId.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val path = "devices/$deviceId/commands"
+        val registration = firestore.collection(path)
+            .whereEqualTo("status", "pending")
+            .limit(25L)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, path)
+                    return@addSnapshotListener
+                }
+                val commands = snapshot?.documents
+                    ?.mapNotNull { doc ->
+                        runCatching {
+                            @Suppress("UNCHECKED_CAST")
+                            RemoteCommand(
+                                id = doc.id,
+                                action = doc.getString("action").orEmpty(),
+                                params = (doc.get("params") as? Map<String, Any?>).orEmpty(),
+                                createdAt = doc.getTimestamp("createdAt"),
+                                status = doc.getString("status") ?: "pending",
+                                result = doc.getString("result")
+                            )
+                        }.getOrNull()
+                    }
+                    ?.sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+                    .orEmpty()
+                trySend(commands)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    suspend fun updateCommandStatus(
+        deviceId: String,
+        commandId: String,
+        status: String,
+        result: String
+    ): Result<Unit> {
+        if (deviceId.isBlank() || commandId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Missing deviceId or commandId"))
+        }
+        val path = "devices/$deviceId/commands/$commandId"
+        return try {
+            firestore.document(path).set(
+                mapOf(
+                    "status" to status,
+                    "result" to result.take(500),
+                    "executedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun countDuplicateDevices(currentDeviceId: String): Result<Int> {
         val uid = runCatching { requireUid() }.getOrElse { return Result.failure(it) }
         return try {
-            deleteDeviceTree(deviceId, uid)
+            val snap = firestore.collection("devices")
+                .whereEqualTo("ownerUid", uid)
+                .get()
+                .await()
+            val duplicates = snap.documents.count { it.id != currentDeviceId }
+            Result.success(duplicates)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "devices")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeDuplicateDevices(currentDeviceId: String): Result<Int> {
+        val uid = runCatching { requireUid() }.getOrElse { return Result.failure(it) }
+        return try {
+            val snap = firestore.collection("devices")
+                .whereEqualTo("ownerUid", uid)
+                .get()
+                .await()
+            val staleDocs = snap.documents.filter { it.id != currentDeviceId }
+            for (doc in staleDocs) {
+                deleteDeviceTree(doc.id)
+            }
+            if (staleDocs.isNotEmpty() && currentDeviceId.isNotBlank()) {
+                logEvent(
+                    deviceId = currentDeviceId,
+                    type = EventType.DUPLICATES_CLEANED,
+                    details = "Removed ${staleDocs.size} duplicate device registration(s)",
+                    success = true
+                )
+            }
+            Result.success(staleDocs.size)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "devices")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDevice(deviceId: String): Result<Unit> {
+        runCatching { requireUid() }.getOrElse { return Result.failure(it) }
+        return try {
+            deleteDeviceTree(deviceId)
             preferencesManager.clearDeviceRegistration()
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -392,7 +562,7 @@ class SecurityRepository @Inject constructor(
                 .get()
                 .await()
             for (deviceDoc in devicesSnapshot.documents) {
-                deleteDeviceTree(deviceDoc.id, uid)
+                deleteDeviceTree(deviceDoc.id)
             }
             firestore.document("users/$uid").delete().await()
             Result.success(Unit)
@@ -404,16 +574,16 @@ class SecurityRepository @Inject constructor(
         }
     }
 
-    private suspend fun deleteDeviceTree(deviceId: String, uid: String) {
-        deleteSubcollectionInBatches("devices/$deviceId/locations", uid)
-        deleteSubcollectionInBatches("devices/$deviceId/events", uid)
+    private suspend fun deleteDeviceTree(deviceId: String) {
+        deleteSubcollectionInBatches("devices/$deviceId/locations")
+        deleteSubcollectionInBatches("devices/$deviceId/events")
+        deleteSubcollectionInBatches("devices/$deviceId/commands")
         firestore.document("devices/$deviceId").delete().await()
     }
 
-    private suspend fun deleteSubcollectionInBatches(collectionPath: String, uid: String) {
+    private suspend fun deleteSubcollectionInBatches(collectionPath: String) {
         while (true) {
             val snap = firestore.collection(collectionPath)
-                .whereEqualTo("ownerUid", uid)
                 .limit(200)
                 .get()
                 .await()
@@ -421,6 +591,11 @@ class SecurityRepository @Inject constructor(
             val batch = firestore.batch()
             snap.documents.forEach { batch.delete(it.reference) }
             batch.commit().await()
+            Log.d(TAG, "Deleted ${snap.size()} docs from $collectionPath")
         }
+    }
+
+    companion object {
+        private const val TAG = "SecurityRepository"
     }
 }

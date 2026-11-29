@@ -1,6 +1,7 @@
 package com.security.app.ui.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,13 +22,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,12 +74,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.security.app.ui.theme.CrimsonContainer
 import com.security.app.ui.theme.CrimsonPrimary
 import com.security.app.ui.theme.SecurityBlack
-import com.security.app.ui.theme.SecuritySurfaceElevated
+import com.security.app.ui.theme.SecurityBorder
+import com.security.app.ui.theme.SecuritySurface
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    onBack: () -> Unit,
+    showBackButton: Boolean = false,
+    onBack: (() -> Unit)? = null,
+    onOpenCommands: () -> Unit,
     onOpenBatteryGuide: () -> Unit,
     onOpenPrivacy: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel()
@@ -83,6 +91,7 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showChangePinDialog by remember { mutableStateOf(false) }
+    var showRemoveDuplicatesDialog by remember { mutableStateOf(false) }
     var showDeleteDeviceDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
@@ -95,6 +104,10 @@ fun SettingsScreen(
     var trustedInput by remember { mutableStateOf("") }
     var lockMsgDraft by remember(state.settings.lockScreenMessage) {
         mutableStateOf(state.settings.lockScreenMessage)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshDuplicateCount()
     }
 
     LaunchedEffect(state.statusMessage, state.errorMessage) {
@@ -110,10 +123,23 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Protection Settings") },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = null,
+                            tint = CrimsonPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Settings")
+                    }
+                },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    if (showBackButton && onBack != null) {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = SecurityBlack)
@@ -133,12 +159,52 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Commands Link Card (Settings -> Commands)
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurface),
+                        border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenCommands)
+                            .testTag("settings_open_commands_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Terminal,
+                                contentDescription = null,
+                                tint = CrimsonPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Commands & Response Sliders", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "Edit SMS triggers, custom profiles, GPS interval, siren volume & strobe",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Open Commands"
+                            )
+                        }
+                    }
+                }
+
                 // Emergency Features
                 item {
                     Card(
                         shape = MaterialTheme.shapes.large,
-                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurface),
+                        border = BorderStroke(1.dp, SecurityBorder)
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -152,21 +218,21 @@ fun SettingsScreen(
                                 checked = state.settings.flashlightEnabled,
                                 onCheckedChange = viewModel::toggleFlashlight
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(color = SecurityBorder)
                             SettingsSwitchRow(
                                 title = "Max-Volume Alarm Siren",
-                                subtitle = "Overrides silent mode & locks alarm volume at max",
+                                subtitle = "Overrides silent mode & enforces siren volume",
                                 checked = state.settings.alarmEnabled,
                                 onCheckedChange = viewModel::toggleAlarm
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(color = SecurityBorder)
                             SettingsSwitchRow(
                                 title = "Offline SMS Location Fallback",
                                 subtitle = "Send GPS coordinates by SMS when offline",
                                 checked = state.settings.smsFallbackEnabled,
                                 onCheckedChange = viewModel::toggleSmsFallback
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(color = SecurityBorder)
                             SettingsSwitchRow(
                                 title = "Allow Trusted Numbers Without PIN",
                                 subtitle = "Accept commands from trusted senders without PIN",
@@ -177,20 +243,20 @@ fun SettingsScreen(
                     }
                 }
 
-                // Tracking Interval
+                // Tracking Interval Quick Chips
                 item {
                     Card(
                         shape = MaterialTheme.shapes.large,
-                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurface),
+                        border = BorderStroke(1.dp, SecurityBorder)
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("GPS Tracking Interval", style = MaterialTheme.typography.titleMedium)
+                            Text("Quick GPS Interval", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Automatically slows to 60s when battery drops below 15%.",
+                                text = "Automatically slows to 60s when battery drops below 15%. Fine-tune (5s–120s) in Commands.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -199,7 +265,8 @@ fun SettingsScreen(
                                     FilterChip(
                                         selected = state.settings.trackingIntervalSeconds == secs,
                                         onClick = { viewModel.setTrackingInterval(secs) },
-                                        label = { Text("${secs}s") }
+                                        label = { Text("${secs}s") },
+                                        modifier = Modifier.height(48.dp)
                                     )
                                 }
                             }
@@ -211,8 +278,8 @@ fun SettingsScreen(
                 item {
                     Card(
                         shape = MaterialTheme.shapes.large,
-                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurface),
+                        border = BorderStroke(1.dp, SecurityBorder)
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -287,7 +354,7 @@ fun SettingsScreen(
                                 Text("Save Trusted Contacts")
                             }
 
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(color = SecurityBorder)
 
                             OutlinedTextField(
                                 value = lockMsgDraft,
@@ -310,8 +377,8 @@ fun SettingsScreen(
                 item {
                     Card(
                         shape = MaterialTheme.shapes.large,
-                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurface),
+                        border = BorderStroke(1.dp, SecurityBorder)
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -337,7 +404,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(Icons.Default.PowerSettingsNew, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("OEM Battery & Android 13–15 Guide")
+                                Text("OEM Autostart & Battery Guide")
                             }
 
                             OutlinedButton(
@@ -352,11 +419,11 @@ fun SettingsScreen(
                     }
                 }
 
-                // Account & Danger Zone
+                // Device Identity, Duplicates & Danger Zone
                 item {
                     Card(
                         shape = MaterialTheme.shapes.large,
-                        colors = CardDefaults.cardColors(containerColor = CrimsonContainer.copy(alpha = 0.45f)),
+                        colors = CardDefaults.cardColors(containerColor = CrimsonContainer.copy(alpha = 0.42f)),
                         border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.45f))
                     ) {
                         Column(
@@ -364,6 +431,31 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text("Device & Account Control", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Stable Device ID: ${state.settings.deviceId.ifBlank { "Pending" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            val dupCount = state.duplicateDevicesCount
+                            FilledTonalButton(
+                                onClick = { showRemoveDuplicatesDialog = true },
+                                enabled = !state.isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_remove_duplicates_button")
+                            ) {
+                                Icon(Icons.Default.CleaningServices, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    when {
+                                        dupCount == null -> "Remove Duplicates"
+                                        dupCount > 0 -> "Remove Duplicates ($dupCount found)"
+                                        else -> "Remove Duplicates (0 found)"
+                                    }
+                                )
+                            }
 
                             OutlinedButton(
                                 onClick = viewModel::signOut,
@@ -401,6 +493,7 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
         }
@@ -412,6 +505,28 @@ fun SettingsScreen(
             onConfirm = { oldPin, newPin, confirmPin ->
                 viewModel.changePin(oldPin, newPin, confirmPin)
                 showChangePinDialog = false
+            }
+        )
+    }
+
+    if (showRemoveDuplicatesDialog) {
+        AlertDialog(
+            onDismissRequest = { showRemoveDuplicatesDialog = false },
+            title = { Text("Remove Duplicate Devices?") },
+            text = {
+                Text("Keeps only this phone's deterministic device record (${state.settings.deviceId}) and deletes older duplicate device entries under your account.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRemoveDuplicatesDialog = false
+                        viewModel.removeDuplicateDevices()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
+                ) { Text("Remove Duplicates") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveDuplicatesDialog = false }) { Text("Cancel") }
             }
         )
     }

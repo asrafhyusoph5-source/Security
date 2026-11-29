@@ -1,7 +1,9 @@
 package com.security.app.data.local
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -11,11 +13,16 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.security.app.data.model.EmergencyExecutionOptions
 import com.security.app.data.model.ProtectionSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.security.MessageDigest
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -26,43 +33,60 @@ private val Context.securityDataStore: DataStore<Preferences> by preferencesData
 class PreferencesManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
     // Synchronous mirror for boot & service crash recovery before async DataStore collects
     private val syncBootPrefs by lazy {
         context.getSharedPreferences("security_boot_state", Context.MODE_PRIVATE)
     }
 
-    val settingsFlow: Flow<ProtectionSettings> = context.securityDataStore.data.map { prefs ->
-        val storedDeviceId = prefs[KEY_DEVICE_ID].orEmpty()
-        ProtectionSettings(
-            onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
-            deviceId = storedDeviceId,
-            deviceName = prefs[KEY_DEVICE_NAME] ?: defaultDeviceName(),
-            deviceRegistered = prefs[KEY_DEVICE_REGISTERED] ?: false,
-            ownerPhone = prefs[KEY_OWNER_PHONE].orEmpty(),
-            trustedNumbers = decodeTrustedNumbers(prefs[KEY_TRUSTED_NUMBERS].orEmpty()),
-            lockScreenMessage = prefs[KEY_LOCK_MESSAGE]
-                ?: "Please contact the owner immediately to return this device.",
-            allowTrustedWithoutPin = prefs[KEY_ALLOW_TRUSTED_WITHOUT_PIN] ?: false,
-            flashlightEnabled = prefs[KEY_FLASHLIGHT_ENABLED] ?: true,
-            alarmEnabled = prefs[KEY_ALARM_ENABLED] ?: true,
-            smsFallbackEnabled = prefs[KEY_SMS_FALLBACK_ENABLED] ?: true,
-            trackingIntervalSeconds = prefs[KEY_TRACKING_INTERVAL_SEC] ?: 10,
-            emergencyActive = prefs[KEY_EMERGENCY_ACTIVE] ?: false,
-            emergencyTriggerSource = prefs[KEY_EMERGENCY_SOURCE].orEmpty(),
-            lastSyncEpochMs = prefs[KEY_LAST_SYNC_MS] ?: 0L,
-            lastKnownLat = prefs[KEY_LAST_LAT],
-            lastKnownLng = prefs[KEY_LAST_LNG]
-        )
-    }
+    val settingsFlow: Flow<ProtectionSettings> = context.securityDataStore.data
+        .catch { emit(androidx.datastore.preferences.core.emptyPreferences()) }
+        .map { prefs ->
+            val storedDeviceId = prefs[KEY_DEVICE_ID]?.takeIf { it.isNotBlank() }
+                ?: syncBootPrefs.getString(SYNC_KEY_DEVICE_ID, null).orEmpty()
+            ProtectionSettings(
+                onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
+                deviceId = storedDeviceId,
+                deviceName = prefs[KEY_DEVICE_NAME] ?: defaultDeviceName(),
+                deviceRegistered = prefs[KEY_DEVICE_REGISTERED] ?: false,
+                ownerPhone = prefs[KEY_OWNER_PHONE].orEmpty(),
+                trustedNumbers = decodeTrustedNumbers(prefs[KEY_TRUSTED_NUMBERS].orEmpty()),
+                lockScreenMessage = prefs[KEY_LOCK_MESSAGE]
+                    ?: "Please contact the owner immediately to return this device.",
+                allowTrustedWithoutPin = prefs[KEY_ALLOW_TRUSTED_WITHOUT_PIN] ?: false,
+                flashlightEnabled = prefs[KEY_FLASHLIGHT_ENABLED] ?: true,
+                alarmEnabled = prefs[KEY_ALARM_ENABLED] ?: true,
+                smsFallbackEnabled = prefs[KEY_SMS_FALLBACK_ENABLED] ?: true,
+                trackingIntervalSeconds = prefs[KEY_TRACKING_INTERVAL_SEC] ?: 10,
+                emergencyActive = prefs[KEY_EMERGENCY_ACTIVE] ?: false,
+                emergencyTriggerSource = prefs[KEY_EMERGENCY_SOURCE].orEmpty(),
+                lastSyncEpochMs = prefs[KEY_LAST_SYNC_MS] ?: 0L,
+                lastKnownLat = prefs[KEY_LAST_LAT],
+                lastKnownLng = prefs[KEY_LAST_LNG]
+            )
+        }
 
     suspend fun getSettings(): ProtectionSettings = settingsFlow.first()
 
+    /**
+     * Generates and persists a deterministic deviceId derived from SHA-256(ANDROID_ID + packageName)
+     * so reinstalling or re-running setup updates the same Firestore document instead of creating duplicates.
+     */
     suspend fun ensureDeviceId(): String {
-        val current = getSettings().deviceId
-        if (current.isNotBlank()) return current
-        val generated = "dev_" + UUID.randomUUID().toString().replace("-", "").take(16)
-        context.securityDataStore.edit { it[KEY_DEVICE_ID] = generated }
-        return generated
+        val stable = computeStableDeviceId(context)
+        context.securityDataStore.edit { it[KEY_DEVICE_ID] = stable }
+        syncBootPrefs.edit().putString(SYNC_KEY_DEVICE_ID, stable).apply()
+        return stable
+    }
+
+    fun getDeviceIdSync(): String {
+        val stored = syncBootPrefs.getString(SYNC_KEY_DEVICE_ID, null)
+        if (!stored.isNullOrBlank()) return stored
+        return computeStableDeviceId(context)
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
@@ -119,19 +143,44 @@ class PreferencesManager @Inject constructor(
             alarmEnabled?.let { prefs[KEY_ALARM_ENABLED] = it }
             smsFallbackEnabled?.let { prefs[KEY_SMS_FALLBACK_ENABLED] = it }
             allowTrustedWithoutPin?.let { prefs[KEY_ALLOW_TRUSTED_WITHOUT_PIN] = it }
-            trackingIntervalSeconds?.let { prefs[KEY_TRACKING_INTERVAL_SEC] = it.coerceIn(5, 300) }
+            trackingIntervalSeconds?.let { prefs[KEY_TRACKING_INTERVAL_SEC] = it.coerceIn(5, 120) }
         }
     }
 
-    suspend fun setEmergencyActive(active: Boolean, triggerSource: String = "") {
+    suspend fun setEmergencyActive(
+        active: Boolean,
+        triggerSource: String = "",
+        executionOptions: EmergencyExecutionOptions = EmergencyExecutionOptions()
+    ) {
+        val encodedOptions = runCatching { json.encodeToString(executionOptions) }.getOrNull()
         syncBootPrefs.edit()
             .putBoolean(SYNC_KEY_EMERGENCY_ACTIVE, active)
             .putString(SYNC_KEY_EMERGENCY_SOURCE, triggerSource)
+            .apply {
+                if (active && encodedOptions != null) {
+                    putString(SYNC_KEY_EMERGENCY_OPTIONS, encodedOptions)
+                } else if (!active) {
+                    remove(SYNC_KEY_EMERGENCY_OPTIONS)
+                }
+            }
             .apply()
+
         context.securityDataStore.edit { prefs ->
             prefs[KEY_EMERGENCY_ACTIVE] = active
             prefs[KEY_EMERGENCY_SOURCE] = if (active) triggerSource else ""
+            if (active && encodedOptions != null) {
+                prefs[KEY_EMERGENCY_OPTIONS] = encodedOptions
+            } else if (!active) {
+                prefs.remove(KEY_EMERGENCY_OPTIONS)
+            }
         }
+    }
+
+    fun getEmergencyExecutionOptionsSync(): EmergencyExecutionOptions {
+        val raw = syncBootPrefs.getString(SYNC_KEY_EMERGENCY_OPTIONS, null)
+        if (raw.isNullOrBlank()) return EmergencyExecutionOptions()
+        return runCatching { json.decodeFromString<EmergencyExecutionOptions>(raw) }
+            .getOrDefault(EmergencyExecutionOptions())
     }
 
     suspend fun recordLastSync(lat: Double? = null, lng: Double? = null) {
@@ -149,11 +198,17 @@ class PreferencesManager @Inject constructor(
     fun isDeviceRegisteredSync(): Boolean = syncBootPrefs.getBoolean(SYNC_KEY_REGISTERED, false)
 
     suspend fun clearDeviceRegistration() {
-        syncBootPrefs.edit().clear().apply()
+        syncBootPrefs.edit()
+            .remove(SYNC_KEY_REGISTERED)
+            .remove(SYNC_KEY_EMERGENCY_ACTIVE)
+            .remove(SYNC_KEY_EMERGENCY_SOURCE)
+            .remove(SYNC_KEY_EMERGENCY_OPTIONS)
+            .apply()
         context.securityDataStore.edit { prefs ->
             prefs[KEY_DEVICE_REGISTERED] = false
             prefs[KEY_EMERGENCY_ACTIVE] = false
             prefs[KEY_EMERGENCY_SOURCE] = ""
+            prefs.remove(KEY_EMERGENCY_OPTIONS)
         }
     }
 
@@ -184,13 +239,38 @@ class PreferencesManager @Inject constructor(
         private val KEY_TRACKING_INTERVAL_SEC = intPreferencesKey("tracking_interval_seconds")
         private val KEY_EMERGENCY_ACTIVE = booleanPreferencesKey("emergency_active")
         private val KEY_EMERGENCY_SOURCE = stringPreferencesKey("emergency_source")
+        private val KEY_EMERGENCY_OPTIONS = stringPreferencesKey("emergency_execution_options")
         private val KEY_LAST_SYNC_MS = longPreferencesKey("last_sync_ms")
         private val KEY_LAST_LAT = doublePreferencesKey("last_lat")
         private val KEY_LAST_LNG = doublePreferencesKey("last_lng")
 
         private const val SYNC_KEY_EMERGENCY_ACTIVE = "sync_emergency_active"
         private const val SYNC_KEY_EMERGENCY_SOURCE = "sync_emergency_source"
+        private const val SYNC_KEY_EMERGENCY_OPTIONS = "sync_emergency_options"
         private const val SYNC_KEY_REGISTERED = "sync_device_registered"
         private const val SYNC_KEY_DEVICE_ID = "sync_device_id"
+        private const val SYNC_KEY_FALLBACK_SEED = "sync_device_fallback_seed"
+
+        @SuppressLint("HardwareIds")
+        fun computeStableDeviceId(context: Context): String {
+            val androidId = runCatching {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+            }.getOrNull()?.takeIf { it.isNotBlank() && it != "9774d56d682e549c" }
+
+            val seed = if (androidId != null) {
+                "$androidId:${context.packageName}"
+            } else {
+                val bootPrefs = context.getSharedPreferences("security_boot_state", Context.MODE_PRIVATE)
+                val savedSeed = bootPrefs.getString(SYNC_KEY_FALLBACK_SEED, null)
+                    ?: UUID.randomUUID().toString().also {
+                        bootPrefs.edit().putString(SYNC_KEY_FALLBACK_SEED, it).apply()
+                    }
+                "$savedSeed:${context.packageName}"
+            }
+
+            val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+            val hex = digest.joinToString("") { "%02x".format(it) }.take(16)
+            return "dev_$hex"
+        }
     }
 }

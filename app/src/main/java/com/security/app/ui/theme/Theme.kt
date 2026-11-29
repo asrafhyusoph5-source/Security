@@ -25,7 +25,7 @@ private val SecurityDarkColorScheme = darkColorScheme(
     onBackground = PureWhite,
     surface = SecuritySurface,
     onSurface = PureWhite,
-    surfaceVariant = SecuritySurfaceElevated,
+    surfaceVariant = SecuritySurfaceHigh,
     onSurfaceVariant = MutedSlate,
     surfaceContainerLowest = SecurityBlack,
     surfaceContainerLow = SecuritySurface,
@@ -57,15 +57,15 @@ private val SecurityLightColorScheme = lightColorScheme(
 )
 
 val SecurityShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
 fun SecurityTheme(
-    darkTheme: Boolean = true, // Dark-first tactical security theme
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) SecurityDarkColorScheme else SecurityLightColorScheme

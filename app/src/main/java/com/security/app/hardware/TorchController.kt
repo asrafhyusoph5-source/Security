@@ -21,7 +21,8 @@ import javax.inject.Singleton
 
 /**
  * Controls the rear camera LED flash to strobe an international SOS pattern (... --- ...).
- * Gracefully handles devices lacking flash hardware or camera access errors.
+ * Supports configurable speed levels (1 = Slow, 2 = Standard SOS, 3 = Rapid) and gracefully
+ * handles devices lacking flash hardware or camera access errors.
  */
 @Singleton
 class TorchController @Inject constructor(
@@ -34,15 +35,27 @@ class TorchController @Inject constructor(
     private val _isStrobing = MutableStateFlow(false)
     val isStrobing: StateFlow<Boolean> = _isStrobing.asStateFlow()
 
+    @Volatile
+    private var activeSpeedLevel: Int = 2
+
     fun hasFlashHardware(): Boolean {
-        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) {
+        if (!runCatching { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH) }.getOrDefault(false)) {
             return false
         }
         return findFlashCameraId() != null
     }
 
-    fun startSosStrobe() {
-        if (strobeJob?.isActive == true) return
+    fun startSosStrobe(speedLevel: Int = 2) {
+        val normalizedSpeed = speedLevel.coerceIn(1, 3)
+        val speedChanged = activeSpeedLevel != normalizedSpeed
+        activeSpeedLevel = normalizedSpeed
+
+        if (strobeJob?.isActive == true) {
+            if (!speedChanged) return
+            strobeJob?.cancel()
+            strobeJob = null
+        }
+
         val cameraId = findFlashCameraId()
         if (cameraId == null) {
             Log.w(TAG, "No camera flash hardware available; skipping SOS strobe.")
@@ -50,19 +63,45 @@ class TorchController @Inject constructor(
             return
         }
 
+        val dotMs: Long
+        val dashMs: Long
+        val gapMs: Long
+        val letterGapMs: Long
+        val wordGapMs: Long
+        when (normalizedSpeed) {
+            1 -> { // Slow
+                dotMs = 240L
+                dashMs = 680L
+                gapMs = 220L
+                letterGapMs = 450L
+                wordGapMs = 1200L
+            }
+            3 -> { // Rapid
+                dotMs = 90L
+                dashMs = 260L
+                gapMs = 90L
+                letterGapMs = 180L
+                wordGapMs = 500L
+            }
+            else -> { // Standard SOS
+                dotMs = 150L
+                dashMs = 450L
+                gapMs = 150L
+                letterGapMs = 300L
+                wordGapMs = 900L
+            }
+        }
+
         _isStrobing.value = true
         strobeJob = scope.launch {
             try {
                 while (isActive) {
-                    // S: ...
-                    repeat(3) { pulse(cameraId, DOT_MS, GAP_MS) }
-                    delay(LETTER_GAP_MS)
-                    // O: ---
-                    repeat(3) { pulse(cameraId, DASH_MS, GAP_MS) }
-                    delay(LETTER_GAP_MS)
-                    // S: ...
-                    repeat(3) { pulse(cameraId, DOT_MS, GAP_MS) }
-                    delay(WORD_GAP_MS)
+                    repeat(3) { pulse(cameraId, dotMs, gapMs) }
+                    delay(letterGapMs)
+                    repeat(3) { pulse(cameraId, dashMs, gapMs) }
+                    delay(letterGapMs)
+                    repeat(3) { pulse(cameraId, dotMs, gapMs) }
+                    delay(wordGapMs)
                 }
             } finally {
                 setTorchSafe(cameraId, false)
@@ -110,10 +149,5 @@ class TorchController @Inject constructor(
 
     companion object {
         private const val TAG = "TorchController"
-        private const val DOT_MS = 150L
-        private const val DASH_MS = 450L
-        private const val GAP_MS = 150L
-        private const val LETTER_GAP_MS = 300L
-        private const val WORD_GAP_MS = 900L
     }
 }

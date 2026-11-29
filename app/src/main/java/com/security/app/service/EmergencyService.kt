@@ -10,7 +10,9 @@ import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.security.app.data.local.PreferencesManager
 import com.security.app.data.model.DeviceStatus
+import com.security.app.data.model.EmergencyExecutionOptions
 import com.security.app.data.repository.SecurityRepository
+import com.security.app.data.security.CommandConfigStore
 import com.security.app.hardware.ConnectivityHelper
 import com.security.app.hardware.LocationTracker
 import com.security.app.hardware.SirenController
@@ -29,13 +31,15 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Foreground Service (foregroundServiceType="location") executing the full anti-theft response.
- * Verifies location permission before calling startForeground on Android 14+ to prevent SecurityException.
+ * Foreground Service (foregroundServiceType="location") executing the active emergency response.
+ * Applies per-command EmergencyExecutionOptions and CommandConfig sliders (GPS interval, siren volume,
+ * SOS strobe speed), and verifies location permission before calling startForeground on Android 14+.
  */
 @AndroidEntryPoint
 class EmergencyService : Service() {
 
     @Inject lateinit var preferencesManager: PreferencesManager
+    @Inject lateinit var commandConfigStore: CommandConfigStore
     @Inject lateinit var securityRepository: SecurityRepository
     @Inject lateinit var connectivityHelper: ConnectivityHelper
     @Inject lateinit var locationTracker: LocationTracker
@@ -80,21 +84,38 @@ class EmergencyService : Service() {
                 return@launch
             }
 
-            if (settings.flashlightEnabled) {
-                torchController.startSosStrobe()
+            val execOptions = preferencesManager.getEmergencyExecutionOptionsSync()
+            val config = commandConfigStore.getConfig()
+
+            if (settings.flashlightEnabled && execOptions.flashlightSos) {
+                torchController.startSosStrobe(config.strobeSpeedLevel)
             } else {
                 torchController.stopSosStrobe()
             }
 
-            if (settings.alarmEnabled) {
-                sirenController.startSiren()
+            if (settings.alarmEnabled && execOptions.siren) {
+                sirenController.startSiren(config.sirenVolumePercent)
             } else {
                 sirenController.stopSiren()
             }
 
-            launchLockScreenActivity()
-            startLocationTrackingLoop(settings.deviceId, settings.trackingIntervalSeconds)
-            startConnectivityLoop(settings.deviceId, settings.ownerPhone, settings.smsFallbackEnabled)
+            if (execOptions.lockScreenMessage) {
+                launchLockScreenActivity()
+            }
+
+            if (execOptions.gpsTracking) {
+                val intervalSec = config.gpsIntervalSeconds.coerceIn(5, 120)
+                startLocationTrackingLoop(settings.deviceId, intervalSec, execOptions)
+            } else {
+                trackingJob?.cancel()
+            }
+
+            startConnectivityLoop(
+                deviceId = settings.deviceId,
+                ownerPhone = settings.ownerPhone,
+                smsFallbackEnabled = settings.smsFallbackEnabled && execOptions.smsLocationReply,
+                execOptions = execOptions
+            )
         }
 
         return START_STICKY
@@ -120,8 +141,12 @@ class EmergencyService : Service() {
         }
     }
 
-    private fun startLocationTrackingLoop(deviceId: String, intervalSeconds: Int) {
-        if (trackingJob?.isActive == true) return
+    private fun startLocationTrackingLoop(
+        deviceId: String,
+        intervalSeconds: Int,
+        execOptions: EmergencyExecutionOptions
+    ) {
+        trackingJob?.cancel()
         trackingJob = serviceScope.launch {
             locationTracker.observeLocationUpdates(intervalSeconds).collect { location ->
                 val settings = preferencesManager.getSettings()
@@ -130,28 +155,35 @@ class EmergencyService : Service() {
                 val battery = connectivityHelper.getBatteryPercentage()
                 val networkType = connectivityHelper.getNetworkType()
 
-                securityRepository.queueOrWriteLocationFix(
-                    deviceId = deviceId,
-                    lat = location.latitude,
-                    lng = location.longitude,
-                    accuracy = location.accuracy,
-                    speed = location.speed,
-                    battery = battery,
-                    networkType = networkType,
-                    status = DeviceStatus.EMERGENCY,
-                    flashlightOn = torchController.isStrobing.value,
-                    alarmOn = sirenController.isPlaying.value
-                )
+                if (execOptions.useDataIfAvailable && execOptions.notifyOwnerDashboard) {
+                    securityRepository.queueOrWriteLocationFix(
+                        deviceId = deviceId,
+                        lat = location.latitude,
+                        lng = location.longitude,
+                        accuracy = location.accuracy,
+                        speed = location.speed,
+                        battery = battery,
+                        networkType = networkType,
+                        status = DeviceStatus.EMERGENCY,
+                        flashlightOn = torchController.isStrobing.value,
+                        alarmOn = sirenController.isPlaying.value
+                    )
+                }
                 preferencesManager.recordLastSync(location.latitude, location.longitude)
 
-                if (networkType == "NONE" && settings.smsFallbackEnabled && settings.ownerPhone.isNotBlank()) {
+                val shouldSendSms = settings.smsFallbackEnabled &&
+                    execOptions.smsLocationReply &&
+                    settings.ownerPhone.isNotBlank() &&
+                    (networkType == "NONE" || !execOptions.useDataIfAvailable)
+
+                if (shouldSendSms) {
                     val now = System.currentTimeMillis()
                     if (now - lastSmsFallbackEpochMs >= SMS_FALLBACK_COOLDOWN_MS) {
                         lastSmsFallbackEpochMs = now
                         val mapsUrl = "https://maps.google.com/?q=${location.latitude},${location.longitude}"
                         connectivityHelper.sendSms(
                             settings.ownerPhone,
-                            "EMERGENCY LOC (Offline): $mapsUrl (Acc: ${location.accuracy.toInt()}m, Batt: $battery%)"
+                            "EMERGENCY LOC: $mapsUrl (Acc: ${location.accuracy.toInt()}m, Batt: $battery%)"
                         )
                     }
                 }
@@ -159,15 +191,22 @@ class EmergencyService : Service() {
         }
     }
 
-    private fun startConnectivityLoop(deviceId: String, ownerPhone: String, smsFallbackEnabled: Boolean) {
-        if (connectivityJob?.isActive == true) return
+    private fun startConnectivityLoop(
+        deviceId: String,
+        ownerPhone: String,
+        smsFallbackEnabled: Boolean,
+        execOptions: EmergencyExecutionOptions
+    ) {
+        connectivityJob?.cancel()
         connectivityJob = serviceScope.launch {
             while (isActive) {
                 val settings = preferencesManager.getSettings()
                 if (!settings.emergencyActive) break
 
-                if (!connectivityHelper.isOnline()) {
-                    connectivityHelper.tryEnableWifiWhereAllowed()
+                if (!connectivityHelper.isOnline() || !execOptions.useDataIfAvailable) {
+                    if (execOptions.useDataIfAvailable) {
+                        connectivityHelper.tryEnableWifiWhereAllowed()
+                    }
                     if (smsFallbackEnabled && ownerPhone.isNotBlank()) {
                         val now = System.currentTimeMillis()
                         if (now - lastSmsFallbackEpochMs >= SMS_FALLBACK_COOLDOWN_MS) {
@@ -179,12 +218,12 @@ class EmergencyService : Service() {
                                 val battery = connectivityHelper.getBatteryPercentage()
                                 connectivityHelper.sendSms(
                                     ownerPhone,
-                                    "EMERGENCY LOC (No Net): https://maps.google.com/?q=$lat,$lng (Batt: $battery%)"
+                                    "EMERGENCY LOC (SMS Fallback): https://maps.google.com/?q=$lat,$lng (Batt: $battery%)"
                                 )
                             }
                         }
                     }
-                } else if (deviceId.isNotBlank()) {
+                } else if (deviceId.isNotBlank() && execOptions.notifyOwnerDashboard) {
                     securityRepository.updateDeviceStatus(
                         deviceId = deviceId,
                         status = DeviceStatus.EMERGENCY,
