@@ -48,11 +48,14 @@ class PreferencesManager @Inject constructor(
         .map { prefs ->
             val storedDeviceId = prefs[KEY_DEVICE_ID]?.takeIf { it.isNotBlank() }
                 ?: syncBootPrefs.getString(SYNC_KEY_DEVICE_ID, null).orEmpty()
+            val registered = prefs[KEY_DEVICE_REGISTERED] ?: syncBootPrefs.getBoolean(SYNC_KEY_REGISTERED, false)
+            val setupDone = prefs[KEY_SETUP_COMPLETE] ?: syncBootPrefs.getBoolean(SYNC_KEY_SETUP_COMPLETE, registered)
             ProtectionSettings(
                 onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
+                setupComplete = setupDone,
                 deviceId = storedDeviceId,
                 deviceName = prefs[KEY_DEVICE_NAME] ?: defaultDeviceName(),
-                deviceRegistered = prefs[KEY_DEVICE_REGISTERED] ?: false,
+                deviceRegistered = registered,
                 ownerPhone = prefs[KEY_OWNER_PHONE].orEmpty(),
                 trustedNumbers = decodeTrustedNumbers(prefs[KEY_TRUSTED_NUMBERS].orEmpty()),
                 lockScreenMessage = prefs[KEY_LOCK_MESSAGE]
@@ -106,6 +109,7 @@ class PreferencesManager @Inject constructor(
             prefs[KEY_DEVICE_ID] = deviceId
             prefs[KEY_DEVICE_NAME] = deviceName.trim().ifEmpty { defaultDeviceName() }
             prefs[KEY_DEVICE_REGISTERED] = true
+            prefs[KEY_SETUP_COMPLETE] = true
             prefs[KEY_OWNER_PHONE] = ownerPhone.trim()
             prefs[KEY_TRUSTED_NUMBERS] = encodeTrustedNumbers(cleanedNumbers)
             prefs[KEY_LOCK_MESSAGE] = lockScreenMessage.trim()
@@ -113,6 +117,7 @@ class PreferencesManager @Inject constructor(
         }
         syncBootPrefs.edit()
             .putBoolean(SYNC_KEY_REGISTERED, true)
+            .putBoolean(SYNC_KEY_SETUP_COMPLETE, true)
             .putString(SYNC_KEY_DEVICE_ID, deviceId)
             .apply()
     }
@@ -196,16 +201,20 @@ class PreferencesManager @Inject constructor(
 
     fun isEmergencyActiveSync(): Boolean = syncBootPrefs.getBoolean(SYNC_KEY_EMERGENCY_ACTIVE, false)
     fun isDeviceRegisteredSync(): Boolean = syncBootPrefs.getBoolean(SYNC_KEY_REGISTERED, false)
+    fun isSetupCompleteSync(): Boolean =
+        syncBootPrefs.getBoolean(SYNC_KEY_SETUP_COMPLETE, false) || isDeviceRegisteredSync()
 
     suspend fun clearDeviceRegistration() {
         syncBootPrefs.edit()
             .remove(SYNC_KEY_REGISTERED)
+            .remove(SYNC_KEY_SETUP_COMPLETE)
             .remove(SYNC_KEY_EMERGENCY_ACTIVE)
             .remove(SYNC_KEY_EMERGENCY_SOURCE)
             .remove(SYNC_KEY_EMERGENCY_OPTIONS)
             .apply()
         context.securityDataStore.edit { prefs ->
             prefs[KEY_DEVICE_REGISTERED] = false
+            prefs[KEY_SETUP_COMPLETE] = false
             prefs[KEY_EMERGENCY_ACTIVE] = false
             prefs[KEY_EMERGENCY_SOURCE] = ""
             prefs.remove(KEY_EMERGENCY_OPTIONS)
@@ -226,6 +235,7 @@ class PreferencesManager @Inject constructor(
 
     companion object {
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        private val KEY_SETUP_COMPLETE = booleanPreferencesKey("setup_complete")
         private val KEY_DEVICE_ID = stringPreferencesKey("device_id")
         private val KEY_DEVICE_NAME = stringPreferencesKey("device_name")
         private val KEY_DEVICE_REGISTERED = booleanPreferencesKey("device_registered")
@@ -248,6 +258,7 @@ class PreferencesManager @Inject constructor(
         private const val SYNC_KEY_EMERGENCY_SOURCE = "sync_emergency_source"
         private const val SYNC_KEY_EMERGENCY_OPTIONS = "sync_emergency_options"
         private const val SYNC_KEY_REGISTERED = "sync_device_registered"
+        private const val SYNC_KEY_SETUP_COMPLETE = "sync_setup_complete"
         private const val SYNC_KEY_DEVICE_ID = "sync_device_id"
         private const val SYNC_KEY_FALLBACK_SEED = "sync_device_fallback_seed"
 

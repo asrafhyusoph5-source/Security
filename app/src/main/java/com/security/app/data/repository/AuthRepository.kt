@@ -1,6 +1,7 @@
 package com.security.app.data.repository
 
 import android.util.Log
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
@@ -45,6 +46,9 @@ class AuthRepository @Inject constructor(
     val currentUid: String?
         get() = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
 
+    val currentEmail: String?
+        get() = runCatching { firebaseAuth.currentUser?.email }.getOrNull()
+
     suspend fun signIn(email: String, password: String): Result<FirebaseUser> {
         return try {
             val result = firebaseAuth.signInWithEmailAndPassword(email.trim(), password).await()
@@ -63,6 +67,25 @@ class AuthRepository @Inject constructor(
             val user = result.user ?: return Result.failure(IllegalStateException("Account creation succeeded without user"))
             securityRepository.createUserProfile(uid = user.uid, email = user.email ?: email.trim(), phone = "")
             Result.success(user)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyCurrentAccountPassword(password: String): Result<Unit> {
+        val user = currentUser
+            ?: return Result.failure(IllegalStateException("You must be signed in to reset your PIN."))
+        val email = user.email?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Signed-in account has no email address."))
+        if (password.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter your account password."))
+        }
+        return try {
+            val credential = EmailAuthProvider.getCredential(email, password)
+            user.reauthenticate(credential).await()
+            Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {

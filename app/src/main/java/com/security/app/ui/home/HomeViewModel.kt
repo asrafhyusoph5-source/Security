@@ -13,6 +13,8 @@ import com.security.app.data.security.CommandConfigStore
 import com.security.app.domain.CommandDispatcher
 import com.security.app.hardware.ConnectivityHelper
 import com.security.app.hardware.SirenController
+import com.security.app.service.RemoteControlStatus
+import com.security.app.service.RemoteControlStatusTracker
 import com.security.app.ui.emergency.EmergencyLockActivity
 import com.security.app.ui.permissions.PermissionChecklist
 import com.security.app.ui.permissions.PermissionHelper
@@ -36,6 +38,7 @@ data class HomeUiState(
     val settings: ProtectionSettings = ProtectionSettings(),
     val deviceDoc: DeviceDocument? = null,
     val permissions: PermissionChecklist = PermissionChecklist(),
+    val remoteControlStatus: RemoteControlStatus = RemoteControlStatus(),
     val batteryPercent: Int = 100,
     val networkType: String = "WIFI",
     val isSirenPlaying: Boolean = false,
@@ -51,7 +54,8 @@ class HomeViewModel @Inject constructor(
     private val connectivityHelper: ConnectivityHelper,
     private val commandDispatcher: CommandDispatcher,
     private val sirenController: SirenController,
-    private val commandConfigStore: CommandConfigStore
+    private val commandConfigStore: CommandConfigStore,
+    private val remoteControlStatusTracker: RemoteControlStatusTracker
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(
@@ -74,13 +78,16 @@ class HomeViewModel @Inject constructor(
         preferencesManager.settingsFlow.catch { emit(ProtectionSettings()) },
         deviceDocFlow,
         permissionsFlow,
-        sirenController.isPlaying,
-        feedbackFlow
-    ) { settings, doc, perms, sirenPlaying, feedback ->
+        remoteControlStatusTracker.status,
+        combine(sirenController.isPlaying, feedbackFlow) { sirenPlaying, feedback ->
+            sirenPlaying to feedback
+        }
+    ) { settings, doc, perms, remoteStatus, (sirenPlaying, feedback) ->
         HomeUiState(
             settings = settings,
             deviceDoc = doc,
             permissions = perms,
+            remoteControlStatus = remoteStatus,
             batteryPercent = runCatching { connectivityHelper.getBatteryPercentage() }.getOrDefault(100),
             networkType = runCatching { connectivityHelper.getNetworkType() }.getOrDefault("NONE"),
             isSirenPlaying = sirenPlaying,

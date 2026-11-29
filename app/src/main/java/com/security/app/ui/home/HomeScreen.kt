@@ -91,6 +91,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.security.app.service.RemoteControlStatus
 import com.security.app.ui.permissions.PermissionChecklist
 import com.security.app.ui.permissions.PermissionHelper
 import com.security.app.ui.theme.CrimsonPrimary
@@ -398,6 +399,14 @@ fun HomeScreen(
                     }
                 }
 
+                // 3.5 Remote Control Status Row (Listening: Yes/No, last command, last error)
+                item {
+                    RemoteControlStatusCard(
+                        status = state.remoteControlStatus,
+                        firestoreServiceError = state.deviceDoc?.serviceError
+                    )
+                }
+
                 // 4. Compact Permission Checklist + One-Tap Fix List
                 item {
                     PermissionChecklistCard(
@@ -659,6 +668,117 @@ private fun TelemetryChip(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteControlStatusCard(
+    status: RemoteControlStatus,
+    firestoreServiceError: String?
+) {
+    val listeningYes = status.isListening && status.isServiceRunning
+    val effectiveError = status.lastError?.takeIf { it.isNotBlank() }
+        ?: firestoreServiceError?.takeIf { it.isNotBlank() }
+
+    val lastCmdText = remember(status.lastCommandAction, status.lastCommandStatus, status.lastCommandAtMs) {
+        if (status.lastCommandAction.isNullOrBlank()) {
+            "None yet"
+        } else {
+            val timeStr = status.lastCommandAtMs?.let {
+                SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(it))
+            }.orEmpty()
+            val outcome = status.lastCommandStatus ?: "done"
+            if (timeStr.isNotEmpty()) "${status.lastCommandAction} ($outcome • $timeStr)"
+            else "${status.lastCommandAction} ($outcome)"
+        }
+    }
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = SecuritySurface),
+        border = BorderStroke(
+            1.dp,
+            when {
+                listeningYes -> ProtectedGreen.copy(alpha = 0.45f)
+                effectiveError != null -> WarningAmber.copy(alpha = 0.55f)
+                else -> SecurityBorder
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_remote_control_status_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Remote Control Status",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PureWhite
+                )
+                Surface(
+                    color = (if (listeningYes) ProtectedGreen else WarningAmber).copy(alpha = 0.16f),
+                    shape = CircleShape
+                ) {
+                    Text(
+                        text = if (listeningYes) "Listening for commands: Yes" else "Listening for commands: No",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (listeningYes) ProtectedGreen else WarningAmber,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("remote_listening_badge")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Last command received",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = lastCmdText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = PureWhite
+                )
+            }
+
+            if (status.missingPermissions.isNotEmpty()) {
+                Text(
+                    text = "Blocked by missing permission(s): ${status.missingPermissions.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CrimsonPrimary
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Last error",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = effectiveError ?: "None",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (effectiveError != null) WarningAmber else ProtectedGreen,
+                    textAlign = TextAlign.End
                 )
             }
         }

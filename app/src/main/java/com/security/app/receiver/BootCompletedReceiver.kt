@@ -40,6 +40,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 val settings = preferencesManager.getSettings()
                 if (!settings.deviceRegistered) return@launch
 
+                commandDispatcher.ensureProtectionServiceRunning()
                 if (settings.emergencyActive || preferencesManager.isEmergencyActiveSync()) {
                     Log.w(TAG, "Restoring EMERGENCY MODE after $action")
                     if (settings.deviceId.isNotBlank()) {
@@ -53,8 +54,6 @@ class BootCompletedReceiver : BroadcastReceiver() {
                         }
                     }
                     commandDispatcher.startEmergencyServiceOrFallback("BOOT_RESTORE")
-                } else {
-                    commandDispatcher.ensureProtectionServiceRunning()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Boot recovery failed: ${e.message}", e)

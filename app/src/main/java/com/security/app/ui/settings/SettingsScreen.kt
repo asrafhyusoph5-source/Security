@@ -91,6 +91,7 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showChangePinDialog by remember { mutableStateOf(false) }
+    var showForgotPinDialog by remember { mutableStateOf(false) }
     var showRemoveDuplicatesDialog by remember { mutableStateOf(false) }
     var showDeleteDeviceDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
@@ -399,6 +400,18 @@ fun SettingsScreen(
                             }
 
                             OutlinedButton(
+                                onClick = { showForgotPinDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_forgot_pin_button")
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Forgot PIN / Reset PIN")
+                            }
+
+                            OutlinedButton(
                                 onClick = onOpenBatteryGuide,
                                 modifier = Modifier.fillMaxWidth().height(48.dp)
                             ) {
@@ -502,9 +515,29 @@ fun SettingsScreen(
     if (showChangePinDialog) {
         ChangePinDialog(
             onDismiss = { showChangePinDialog = false },
+            onForgotPin = {
+                showChangePinDialog = false
+                showForgotPinDialog = true
+            },
             onConfirm = { oldPin, newPin, confirmPin ->
                 viewModel.changePin(oldPin, newPin, confirmPin)
                 showChangePinDialog = false
+            }
+        )
+    }
+
+    if (showForgotPinDialog) {
+        ForgotPinResetDialog(
+            accountEmail = state.currentEmail,
+            isBusy = state.isBusy,
+            onDismiss = { showForgotPinDialog = false },
+            onConfirm = { password, newPin, confirmPin ->
+                viewModel.resetPinWithAccountPassword(
+                    accountPassword = password,
+                    newPin = newPin,
+                    confirmNewPin = confirmPin,
+                    onSuccessDismiss = { showForgotPinDialog = false }
+                )
             }
         )
     }
@@ -604,6 +637,7 @@ private fun SettingsSwitchRow(
 @Composable
 private fun ChangePinDialog(
     onDismiss: () -> Unit,
+    onForgotPin: () -> Unit,
     onConfirm: (String, String, String) -> Unit
 ) {
     var currentPin by remember { mutableStateOf("") }
@@ -639,6 +673,9 @@ private fun ChangePinDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
                 )
+                TextButton(onClick = onForgotPin) {
+                    Text("Forgot PIN? Reset with account password")
+                }
             }
         },
         confirmButton = {
@@ -649,6 +686,74 @@ private fun ChangePinDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun ForgotPinResetDialog(
+    accountEmail: String,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String) -> Unit
+) {
+    var accountPassword by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        title = { Text("Forgot PIN / Reset PIN") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (accountEmail.isNotBlank()) {
+                        "Verify password for $accountEmail to set a new PIN. All other settings stay unchanged."
+                    } else {
+                        "Verify your signed-in account password to set a new PIN. All other settings stay unchanged."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = accountPassword,
+                    onValueChange = { accountPassword = it },
+                    label = { Text("Account Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.testTag("forgot_pin_password_input")
+                )
+                OutlinedTextField(
+                    value = newPin,
+                    onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) newPin = it },
+                    label = { Text("New PIN (4–8 digits)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.testTag("forgot_pin_new_pin_input")
+                )
+                OutlinedTextField(
+                    value = confirmPin,
+                    onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) confirmPin = it },
+                    label = { Text("Confirm New PIN") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.testTag("forgot_pin_confirm_pin_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(accountPassword, newPin, confirmPin) },
+                enabled = !isBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                modifier = Modifier.testTag("forgot_pin_confirm_button")
+            ) { Text(if (isBusy) "Verifying..." else "Verify & Reset PIN") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("Cancel") }
         }
     )
 }

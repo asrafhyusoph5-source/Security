@@ -25,6 +25,7 @@ import javax.inject.Inject
 
 data class SettingsUiState(
     val settings: ProtectionSettings = ProtectionSettings(),
+    val currentEmail: String = "",
     val isBusy: Boolean = false,
     val duplicateDevicesCount: Int? = null,
     val statusMessage: String? = null,
@@ -56,6 +57,7 @@ class SettingsViewModel @Inject constructor(
     ) { settings, transient ->
         SettingsUiState(
             settings = settings,
+            currentEmail = authRepository.currentEmail.orEmpty(),
             isBusy = transient.isBusy,
             duplicateDevicesCount = transient.duplicateCount,
             statusMessage = transient.status,
@@ -198,6 +200,51 @@ class SettingsViewModel @Inject constructor(
                     it.copy(error = "PIN verification locked for ${verify.remainingSeconds}s after repeated failures.")
                 }
             }
+        }
+    }
+
+    fun resetPinWithAccountPassword(
+        accountPassword: String,
+        newPin: String,
+        confirmNewPin: String,
+        onSuccessDismiss: () -> Unit
+    ) {
+        if (accountPassword.isBlank()) {
+            transientState.update { it.copy(error = "Enter your signed-in account password.") }
+            return
+        }
+        if (newPin.length !in 4..8 || !newPin.all { it.isDigit() }) {
+            transientState.update { it.copy(error = "New PIN must be 4 to 8 digits.") }
+            return
+        }
+        if (newPin != confirmNewPin) {
+            transientState.update { it.copy(error = "New PINs do not match.") }
+            return
+        }
+
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true, error = null) }
+            authRepository.verifyCurrentAccountPassword(accountPassword).fold(
+                onSuccess = {
+                    // Only replace the salted PIN hash; keep all other settings & device registration intact
+                    pinManager.setPin(newPin)
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            status = "PIN reset successfully. All other settings preserved."
+                        )
+                    }
+                    onSuccessDismiss()
+                },
+                onFailure = { err ->
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            error = err.localizedMessage ?: "Account password verification failed."
+                        )
+                    }
+                }
+            )
         }
     }
 

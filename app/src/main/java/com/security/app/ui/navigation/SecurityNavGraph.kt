@@ -47,6 +47,7 @@ import com.security.app.ui.log.ActivityLogScreen
 import com.security.app.ui.onboarding.OnboardingScreen
 import com.security.app.ui.privacy.PrivacyScreen
 import com.security.app.ui.settings.SettingsScreen
+import com.security.app.ui.setup.ReenterPinScreen
 import com.security.app.ui.setup.SetupScreen
 import com.security.app.ui.theme.CrimsonContainer
 import com.security.app.ui.theme.CrimsonPrimary
@@ -77,8 +78,9 @@ fun SecurityAppRoot(
     onRefreshPermissions: () -> Unit,
     onCompleteOnboarding: () -> Unit
 ) {
-    when (rootState.startDestination) {
-        StartDestination.Loading -> {
+    when (val dest = rootState.startDestination) {
+        StartDestination.Loading,
+        StartDestination.CheckingDevice -> {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = CrimsonPrimary)
             }
@@ -92,6 +94,12 @@ fun SecurityAppRoot(
         }
         StartDestination.Auth -> {
             AuthScreen()
+        }
+        is StartDestination.ReenterPin -> {
+            ReenterPinScreen(
+                storageCorrupted = dest.storageCorrupted,
+                existingDeviceName = dest.existingDeviceName
+            )
         }
         StartDestination.Setup -> {
             SetupScreen()

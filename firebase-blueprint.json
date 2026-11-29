@@ -31,6 +31,7 @@
         "trustedNumbers": { "type": "array" },
         "config": { "type": "object" },
         "fcmToken": { "type": "string" },
+        "serviceError": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "name", "model", "status", "battery", "networkType", "flashlightOn", "alarmOn", "trustedNumbers", "createdAt"]
@@ -76,8 +77,9 @@
         },
         "params": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
-        "status": { "type": "string", "enum": ["pending", "done", "failed"] },
+        "status": { "type": "string", "enum": ["pending", "done", "failed", "expired"] },
         "result": { "type": "string" },
+        "completedAt": { "type": "string", "format": "date-time" },
         "executedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["action", "createdAt", "status"]

@@ -111,9 +111,6 @@ class SetupViewModel @Inject constructor(
                 }
             }.distinct()
 
-            // Store salted SHA-256 PIN strictly locally in EncryptedSharedPreferences
-            pinManager.setPin(state.pin)
-
             val regResult = securityRepository.registerDevice(
                 deviceId = deviceId,
                 deviceName = state.deviceName.trim(),
@@ -133,6 +130,8 @@ class SetupViewModel @Inject constructor(
                         lockScreenMessage = state.lockScreenMessage,
                         allowTrustedWithoutPin = state.allowTrustedWithoutPin
                     )
+                    // Store salted SHA-256 PIN + setupComplete locally in EncryptedSharedPreferences
+                    pinManager.setPin(state.pin)
                     commandDispatcher.ensureProtectionServiceRunning()
                     _uiState.update { it.copy(isSaving = false, pin = "", confirmPin = "") }
                 },

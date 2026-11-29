@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.security.app.data.local.PreferencesManager
 import com.security.app.data.model.EventType
+import com.security.app.data.repository.AuthRepository
 import com.security.app.data.repository.SecurityRepository
 import com.security.app.data.security.PinManager
 import com.security.app.data.security.PinVerifyResult
@@ -30,13 +31,16 @@ data class EmergencyUiState(
     val emergencyActive: Boolean = true,
     val errorText: String? = null,
     val lockoutSecondsRemaining: Long = 0L,
-    val isDisarmed: Boolean = false
+    val isDisarmed: Boolean = false,
+    val isResettingPin: Boolean = false,
+    val resetPinError: String? = null
 )
 
 @HiltViewModel
 class EmergencyViewModel @Inject constructor(
     private val preferencesManager: PreferencesManager,
     private val pinManager: PinManager,
+    private val authRepository: AuthRepository,
     private val commandDispatcher: CommandDispatcher,
     private val securityRepository: SecurityRepository,
     sirenController: SirenController,
@@ -45,14 +49,17 @@ class EmergencyViewModel @Inject constructor(
 
     private val localInput = MutableStateFlow(Triple("", null as String?, false))
     private val lockoutFlow = MutableStateFlow(pinManager.getLockoutRemainingSeconds())
+    private val resetStateFlow = MutableStateFlow<Pair<Boolean, String?>>(false to null)
 
     val uiState: StateFlow<EmergencyUiState> = combine(
         preferencesManager.settingsFlow,
         sirenController.isPlaying,
         torchController.isStrobing,
-        localInput,
-        lockoutFlow
-    ) { settings, sirenOn, strobeOn, (pin, err, disarmed), lockoutSecs ->
+        combine(localInput, lockoutFlow, resetStateFlow) { input, lockout, reset ->
+            Triple(input, lockout, reset)
+        }
+    ) { settings, sirenOn, strobeOn, (inputTriple, lockoutSecs, resetPair) ->
+        val (pin, err, disarmed) = inputTriple
         EmergencyUiState(
             enteredPin = pin,
             lockScreenMessage = settings.lockScreenMessage,
@@ -61,7 +68,9 @@ class EmergencyViewModel @Inject constructor(
             emergencyActive = settings.emergencyActive,
             errorText = err,
             lockoutSecondsRemaining = lockoutSecs,
-            isDisarmed = disarmed || !settings.emergencyActive
+            isDisarmed = disarmed || !settings.emergencyActive,
+            isResettingPin = resetPair.first,
+            resetPinError = resetPair.second
         )
     }.stateIn(
         scope = viewModelScope,
@@ -142,5 +151,45 @@ class EmergencyViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun resetPinAndDisarmWithPassword(
+        password: String,
+        newPin: String,
+        confirmPin: String,
+        onDismiss: () -> Unit
+    ) {
+        if (password.isBlank()) {
+            resetStateFlow.value = false to "Enter your signed-in account password."
+            return
+        }
+        if (newPin.length !in 4..8 || !newPin.all { it.isDigit() }) {
+            resetStateFlow.value = false to "New PIN must be 4 to 8 digits."
+            return
+        }
+        if (newPin != confirmPin) {
+            resetStateFlow.value = false to "New PINs do not match."
+            return
+        }
+
+        viewModelScope.launch {
+            resetStateFlow.value = true to null
+            authRepository.verifyCurrentAccountPassword(password).fold(
+                onSuccess = {
+                    pinManager.setPin(newPin)
+                    commandDispatcher.deactivateEmergency(source = "ACCOUNT_PASSWORD_RESET")
+                    resetStateFlow.value = false to null
+                    localInput.value = Triple("", null, true)
+                    onDismiss()
+                },
+                onFailure = { err ->
+                    resetStateFlow.value = false to (err.localizedMessage ?: "Incorrect account password.")
+                }
+            )
+        }
+    }
+
+    fun clearResetError() {
+        resetStateFlow.value = false to null
     }
 }

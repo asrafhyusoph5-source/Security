@@ -25,10 +25,15 @@ import com.security.app.hardware.SirenController
 import com.security.app.hardware.TorchController
 import com.security.app.service.EmergencyService
 import com.security.app.service.ProtectionService
+import com.security.app.service.RemoteControlStatusTracker
 import com.security.app.ui.permissions.PermissionHelper
 import com.security.app.worker.EmergencyFallbackWorker
 import com.security.app.worker.LocateWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -45,8 +50,10 @@ class CommandDispatcher @Inject constructor(
     private val sirenController: SirenController,
     private val torchController: TorchController,
     private val firebaseAuth: FirebaseAuth,
-    private val workManager: WorkManager
+    private val workManager: WorkManager,
+    private val remoteControlStatusTracker: RemoteControlStatusTracker
 ) {
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     suspend fun handleIncomingSms(sender: String, body: String) {
         val profiles = commandConfigStore.getConfig().profiles
         val parsed = SmsCommandParser.parse(body, profiles) ?: return
@@ -189,7 +196,7 @@ class CommandDispatcher @Inject constructor(
 
     /**
      * Executes remote web dashboard commands from devices/{deviceId}/commands.
-     * Ignores commands older than 5 minutes and requires an authenticated owner session for STOP_EMERGENCY.
+     * Marks commands older than 5 minutes as "expired" and requires an authenticated owner session for STOP_EMERGENCY.
      */
     suspend fun handleRemoteCommand(deviceId: String, command: RemoteCommand) {
         if (deviceId.isBlank() || command.id.isBlank()) return
@@ -197,7 +204,8 @@ class CommandDispatcher @Inject constructor(
         val createdAtMs = command.createdAt?.toDate()?.time
         if (createdAtMs != null && (System.currentTimeMillis() - createdAtMs) > MAX_REMOTE_COMMAND_AGE_MS) {
             val expiredMsg = "Ignored expired command ($action > 5m old)."
-            securityRepository.updateCommandStatus(deviceId, command.id, "failed", expiredMsg)
+            securityRepository.updateCommandStatus(deviceId, command.id, "expired", expiredMsg)
+            remoteControlStatusTracker.recordCommand(action, "expired", expiredMsg)
             securityRepository.logEvent(
                 deviceId = deviceId,
                 type = EventType.REMOTE_COMMAND,
@@ -225,38 +233,44 @@ class CommandDispatcher @Inject constructor(
                     replyTarget = null,
                     executionOptions = options
                 )
-                val result = "Emergency mode activated from web dashboard."
+                val result = "Emergency mode activated."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                remoteControlStatusTracker.recordCommand(action, "done", result)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
             "STOP_EMERGENCY" -> {
                 val signedInUid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
                 if (signedInUid.isNullOrBlank()) {
-                    val denied = "Owner sign-in required on device to execute STOP_EMERGENCY remotely."
+                    val denied = "Owner sign-in required on device to disarm remotely."
                     securityRepository.updateCommandStatus(deviceId, command.id, "failed", denied)
+                    remoteControlStatusTracker.recordCommand(action, "failed", denied)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, denied, "WEB_DASHBOARD", false)
                     return
                 }
                 deactivateEmergency(source = "WEB_DASHBOARD", replyTarget = null)
-                val result = "Emergency mode disarmed remotely by signed-in owner."
+                val result = "Emergency mode stopped."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                remoteControlStatusTracker.recordCommand(action, "done", result)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
             "SIREN_ON" -> {
-                sirenController.startSiren(config.sirenVolumePercent)
+                val requestedVol = (command.params["volume"] as? Number)?.toInt()?.coerceIn(10, 100) ?: 100
+                sirenController.startSiren(requestedVol)
                 syncLiveDeviceState(deviceId)
-                val result = "Alarm siren turned ON (${config.sirenVolumePercent}% volume)."
+                val result = "Siren turned ON ($requestedVol% alarm volume)."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                remoteControlStatusTracker.recordCommand(action, "done", result)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
             "SIREN_OFF" -> {
                 sirenController.stopSiren()
                 syncLiveDeviceState(deviceId)
-                val result = "Alarm siren turned OFF."
+                val result = "Siren turned OFF."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                remoteControlStatusTracker.recordCommand(action, "done", result)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
@@ -264,25 +278,36 @@ class CommandDispatcher @Inject constructor(
                 if (!torchController.hasFlashHardware()) {
                     val result = "Flashlight hardware unavailable on this device."
                     securityRepository.updateCommandStatus(deviceId, command.id, "failed", result)
+                    remoteControlStatusTracker.recordCommand(action, "failed", result)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", false)
                     return
                 }
                 torchController.startSosStrobe(config.strobeSpeedLevel)
                 syncLiveDeviceState(deviceId)
-                val result = "Flashlight SOS strobe turned ON (speed ${config.strobeSpeedLevel})."
+                val result = "Flashlight SOS turned ON."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                remoteControlStatusTracker.recordCommand(action, "done", result)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
             "FLASH_OFF" -> {
                 torchController.stopSosStrobe()
                 syncLiveDeviceState(deviceId)
-                val result = "Flashlight SOS strobe turned OFF."
+                val result = "Flashlight turned OFF."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                remoteControlStatusTracker.recordCommand(action, "done", result)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
             "LOCATE_NOW" -> {
+                if (!PermissionHelper.hasLocationForegroundPermission(context)) {
+                    val err = "Location permission missing on device."
+                    securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
+                    securityRepository.updateServiceError(deviceId, err)
+                    remoteControlStatusTracker.recordCommand(action, "failed", err)
+                    securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
+                    return
+                }
                 val loc = locationTracker.getSingleBestLocation()
                 val settings = preferencesManager.getSettings()
                 val battery = connectivityHelper.getBatteryPercentage()
@@ -303,12 +328,13 @@ class CommandDispatcher @Inject constructor(
                     preferencesManager.recordLastSync(loc.latitude, loc.longitude)
                     val msg = String.format(
                         Locale.US,
-                        "Location fix recorded: %.5f, %.5f (±%.0fm)",
+                        "Location fix: %.5f, %.5f (±%.0fm)",
                         loc.latitude,
                         loc.longitude,
                         loc.accuracy
                     )
                     securityRepository.updateCommandStatus(deviceId, command.id, "done", msg)
+                    remoteControlStatusTracker.recordCommand(action, "done", msg)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, msg, "WEB_DASHBOARD", true)
                 } else {
                     dispatchLocateReply(
@@ -318,14 +344,15 @@ class CommandDispatcher @Inject constructor(
                         useDataIfAvailable = true,
                         notifyDashboard = true
                     )
-                    val msg = "GPS fix pending; queued background LocateWorker."
+                    val msg = "GPS fix queued via background LocateWorker."
                     securityRepository.updateCommandStatus(deviceId, command.id, "done", msg)
+                    remoteControlStatusTracker.recordCommand(action, "done", msg)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, msg, "WEB_DASHBOARD", true)
                 }
             }
 
             "SET_INTERVAL" -> {
-                val rawSeconds = command.params["seconds"] ?: command.params["intervalSeconds"]
+                val rawSeconds = command.params["seconds"] ?: command.params["intervalSeconds"] ?: command.params["interval"]
                 val parsedSeconds = when (rawSeconds) {
                     is Number -> rawSeconds.toInt()
                     is String -> rawSeconds.toIntOrNull()
@@ -335,6 +362,7 @@ class CommandDispatcher @Inject constructor(
                 if (parsedSeconds == null) {
                     val err = "Invalid 'seconds' parameter for SET_INTERVAL."
                     securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
+                    remoteControlStatusTracker.recordCommand(action, "failed", err)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
                     return
                 }
@@ -344,6 +372,7 @@ class CommandDispatcher @Inject constructor(
                 securityRepository.syncDeviceConfig(deviceId, updatedConfig)
                 val msg = "GPS tracking interval updated to ${parsedSeconds}s."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", msg)
+                remoteControlStatusTracker.recordCommand(action, "done", msg)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, msg, "WEB_DASHBOARD", true)
             }
 
@@ -352,19 +381,23 @@ class CommandDispatcher @Inject constructor(
                 if (newMsg.isEmpty()) {
                     val err = "Empty lock-screen message rejected."
                     securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
+                    remoteControlStatusTracker.recordCommand(action, "failed", err)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
                     return
                 }
                 val safeMsg = newMsg.take(240)
                 preferencesManager.updateLockScreenMessage(safeMsg)
-                val msg = "Lock-screen return message updated remotely."
+                syncLiveDeviceState(deviceId)
+                val msg = "Lock-screen return message updated."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", msg)
+                remoteControlStatusTracker.recordCommand(action, "done", msg)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, msg, "WEB_DASHBOARD", true)
             }
 
             else -> {
-                val err = "Unsupported remote command action: $action"
+                val err = "Unsupported command action: $action"
                 securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
+                remoteControlStatusTracker.recordCommand(action, "failed", err)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
             }
         }
@@ -531,18 +564,55 @@ class CommandDispatcher @Inject constructor(
         }
     }
 
-    fun ensureProtectionServiceRunning() {
-        if (!preferencesManager.isDeviceRegisteredSync()) return
-        if (!PermissionHelper.hasNotificationPermission(context)) return
-        if (!PermissionHelper.hasLocationForegroundPermission(context)) return
+    fun getMissingServicePermissions(): List<String> = buildList {
+        if (!PermissionHelper.hasLocationForegroundPermission(context)) {
+            add("Precise Location")
+        }
+        if (!PermissionHelper.hasNotificationPermission(context)) {
+            add("Notifications")
+        }
+    }
 
-        runCatching {
+    fun ensureProtectionServiceRunning() {
+        if (!preferencesManager.isDeviceRegisteredSync()) {
+            remoteControlStatusTracker.setServiceRunning(false)
+            return
+        }
+        val missing = getMissingServicePermissions()
+        remoteControlStatusTracker.setMissingPermissions(missing)
+
+        if (missing.isNotEmpty()) {
+            val reason = "Missing permission(s): ${missing.joinToString(", ")}"
+            remoteControlStatusTracker.setServiceRunning(false)
+            remoteControlStatusTracker.setListening(false, reason)
+            publishServiceErrorAsync(reason)
+            return
+        }
+
+        val started = runCatching {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, ProtectionService::class.java)
             )
-        }.onFailure {
-            Log.w(TAG, "Could not start ProtectionService: ${it.message}")
+            true
+        }.getOrElse { err ->
+            val reason = "ProtectionService blocked (${err.javaClass.simpleName}): ${err.localizedMessage ?: "Enable Autostart & Unrestricted battery"}"
+            Log.w(TAG, reason)
+            remoteControlStatusTracker.setServiceRunning(false)
+            remoteControlStatusTracker.setListening(false, reason)
+            publishServiceErrorAsync(reason)
+            false
+        }
+        if (started) {
+            remoteControlStatusTracker.setMissingPermissions(emptyList())
+        }
+    }
+
+    private fun publishServiceErrorAsync(reason: String?) {
+        val deviceId = preferencesManager.getDeviceIdSync()
+        if (deviceId.isBlank()) return
+        ioScope.launch {
+            runCatching { securityRepository.updateServiceError(deviceId, reason) }
         }
     }
 

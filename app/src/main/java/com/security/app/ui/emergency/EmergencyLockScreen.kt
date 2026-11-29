@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -36,12 +38,19 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +81,7 @@ fun EmergencyLockScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
+    var showForgotPinDialog by remember { mutableStateOf(false) }
 
     // Prevent hardware/gesture back from dismissing the theft lock screen without PIN
     BackHandler(enabled = true) { }
@@ -324,9 +334,85 @@ fun EmergencyLockScreen(
                             Icon(Icons.Default.Check, contentDescription = "Disarm")
                         }
                     }
+
+                    TextButton(
+                        onClick = {
+                            viewModel.clearResetError()
+                            showForgotPinDialog = true
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            text = "Forgot PIN? Reset with account password",
+                            color = PureWhite.copy(alpha = 0.78f)
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showForgotPinDialog) {
+        var password by remember { mutableStateOf("") }
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { if (!state.isResettingPin) showForgotPinDialog = false },
+            title = { Text("Forgot PIN / Reset PIN") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Owner Account Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) newPin = it },
+                        label = { Text("New PIN (4–8 digits)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                    )
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) confirmPin = it },
+                        label = { Text("Confirm New PIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                    )
+                    if (!state.resetPinError.isNullOrBlank()) {
+                        Text(
+                            text = state.resetPinError.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CrimsonBright
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.resetPinAndDisarmWithPassword(password, newPin, confirmPin) {
+                            showForgotPinDialog = false
+                        }
+                    },
+                    enabled = !state.isResettingPin,
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
+                ) { Text(if (state.isResettingPin) "Verifying..." else "Verify & Reset PIN") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showForgotPinDialog = false },
+                    enabled = !state.isResettingPin
+                ) { Text("Cancel") }
+            }
+        )
     }
 }
 

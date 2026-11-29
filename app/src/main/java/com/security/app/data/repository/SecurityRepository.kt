@@ -3,6 +3,7 @@ package com.security.app.data.repository
 import android.location.Location
 import android.os.Build
 import android.util.Log
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -10,7 +11,9 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import com.security.app.data.local.PreferencesManager
+import com.security.app.data.model.BuiltInCommandRole
 import com.security.app.data.model.CommandConfig
+import com.security.app.data.model.CommandProfile
 import com.security.app.data.model.DeviceDocument
 import com.security.app.data.model.DeviceStatus
 import com.security.app.data.model.EventType
@@ -18,13 +21,22 @@ import com.security.app.data.model.LocationPoint
 import com.security.app.data.model.RemoteCommand
 import com.security.app.data.model.SecurityEvent
 import com.security.app.data.security.CommandConfigStore
+import com.security.app.service.RemoteControlStatusTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.time.Instant
+import java.util.Date
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class ExistingDeviceMatch(
+    val device: DeviceDocument,
+    val ownerPhone: String,
+    val config: CommandConfig?
+)
 
 @Singleton
 class SecurityRepository @Inject constructor(
@@ -32,7 +44,8 @@ class SecurityRepository @Inject constructor(
     private val firebaseAuth: FirebaseAuth,
     private val firebaseMessaging: FirebaseMessaging,
     private val preferencesManager: PreferencesManager,
-    private val commandConfigStore: CommandConfigStore
+    private val commandConfigStore: CommandConfigStore,
+    private val remoteControlStatusTracker: RemoteControlStatusTracker
 ) {
     private fun requireUid(): String =
         runCatching { firebaseAuth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -123,6 +136,116 @@ class SecurityRepository @Inject constructor(
             handleFirestoreError(e, OperationType.WRITE, "devices/$deviceId")
             Result.failure(e)
         }
+    }
+
+    /**
+     * Checks Firestore for an existing devices/{deviceId} document owned by the signed-in user.
+     * Used after login on fresh installs so the existing device doc is reused instead of repeating setup.
+     */
+    suspend fun findOwnedDevice(deviceId: String): Result<ExistingDeviceMatch?> {
+        val uid = runCatching { requireUid() }.getOrElse { return Result.failure(it) }
+        if (deviceId.isBlank()) return Result.success(null)
+        val devicePath = "devices/$deviceId"
+        return try {
+            val snap = firestore.document(devicePath).get().await()
+            if (!snap.exists()) {
+                return Result.success(null)
+            }
+            val ownerUid = snap.getString("ownerUid").orEmpty()
+            if (ownerUid != uid) {
+                return Result.success(null)
+            }
+            val deviceDoc = snap.toObject(DeviceDocument::class.java)?.copy(id = snap.id)
+                ?: return Result.success(null)
+            val ownerPhone = runCatching {
+                firestore.document("users/$uid").get().await().getString("phone").orEmpty()
+            }.getOrDefault("")
+            val restoredConfig = parseConfigMap(snap.get("config") as? Map<*, *>)
+
+            val fcmToken = runCatching { firebaseMessaging.token.await() }.getOrNull()
+            val touchPayload = buildMap<String, Any> {
+                put("ownerUid", uid)
+                put("lastSeen", FieldValue.serverTimestamp())
+                if (!fcmToken.isNullOrBlank()) {
+                    put("fcmToken", fcmToken)
+                }
+            }
+            runCatching { firestore.document(devicePath).set(touchPayload, SetOptions.merge()).await() }
+
+            Result.success(
+                ExistingDeviceMatch(
+                    device = deviceDoc,
+                    ownerPhone = ownerPhone,
+                    config = restoredConfig
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, devicePath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateServiceError(deviceId: String, serviceError: String?): Result<Unit> {
+        val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
+        if (uid.isNullOrBlank() || deviceId.isBlank()) {
+            return Result.failure(IllegalStateException("Missing auth or deviceId"))
+        }
+        val path = "devices/$deviceId"
+        return try {
+            val payload = mapOf(
+                "ownerUid" to uid,
+                "serviceError" to (serviceError?.take(300) ?: FieldValue.delete()),
+                "lastSeen" to FieldValue.serverTimestamp()
+            )
+            firestore.document(path).set(payload, SetOptions.merge()).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseConfigMap(raw: Map<*, *>?): CommandConfig? {
+        if (raw == null) return null
+        return runCatching {
+            val gpsInterval = ((raw["gpsIntervalSeconds"] as? Number)?.toInt() ?: 10).coerceIn(5, 120)
+            val sirenVol = ((raw["sirenVolumePercent"] as? Number)?.toInt() ?: 100).coerceIn(10, 100)
+            val strobeSpeed = ((raw["strobeSpeedLevel"] as? Number)?.toInt() ?: 2).coerceIn(1, 3)
+            val rawProfiles = raw["profiles"] as? List<Map<String, Any?>>
+            val profiles = rawProfiles?.mapNotNull { item ->
+                val id = (item["id"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val keyword = (item["keyword"] as? String)?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val roleName = item["role"] as? String
+                val role = BuiltInCommandRole.entries.firstOrNull { it.name.equals(roleName, true) }
+                    ?: BuiltInCommandRole.CUSTOM
+                CommandProfile(
+                    id = id,
+                    role = role,
+                    keyword = keyword,
+                    enabled = (item["enabled"] as? Boolean) ?: true,
+                    siren = (item["siren"] as? Boolean) ?: false,
+                    flashlightSos = (item["flashlightSos"] as? Boolean) ?: false,
+                    gpsTracking = (item["gpsTracking"] as? Boolean) ?: false,
+                    lockScreenMessage = (item["lockScreenMessage"] as? Boolean) ?: false,
+                    smsLocationReply = (item["smsLocationReply"] as? Boolean) ?: false,
+                    useDataIfAvailable = (item["useDataIfAvailable"] as? Boolean) ?: true,
+                    notifyOwnerDashboard = (item["notifyOwnerDashboard"] as? Boolean) ?: true,
+                    isDisarmCommand = (item["isDisarmCommand"] as? Boolean) ?: false
+                )
+            }?.takeIf { it.isNotEmpty() } ?: CommandConfig.defaultCommandProfiles()
+            CommandConfig(
+                profiles = profiles,
+                gpsIntervalSeconds = gpsInterval,
+                sirenVolumePercent = sirenVol,
+                strobeSpeedLevel = strobeSpeed
+            )
+        }.getOrNull()
     }
 
     suspend fun syncDeviceConfig(deviceId: String, config: CommandConfig): Result<Unit> {
@@ -430,10 +553,12 @@ class SecurityRepository @Inject constructor(
     /**
      * Real-time listener on devices/{deviceId}/commands for web dashboard remote actions.
      * Uses single equality filter on "status" without composite orderBy to avoid index requirements.
+     * Propagates listener errors to close() so ProtectionService restarts it automatically.
      */
     fun observePendingCommands(deviceId: String): Flow<List<RemoteCommand>> = callbackFlow {
         val uid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank() || deviceId.isBlank()) {
+            remoteControlStatusTracker.setListening(false, "Signed out or unregistered")
             trySend(emptyList())
             close()
             return@callbackFlow
@@ -445,8 +570,14 @@ class SecurityRepository @Inject constructor(
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     handleFirestoreError(error, OperationType.LIST, path)
+                    remoteControlStatusTracker.setListening(
+                        false,
+                        error.localizedMessage ?: error.code.name
+                    )
+                    close(error)
                     return@addSnapshotListener
                 }
+                remoteControlStatusTracker.setListening(true, null)
                 val commands = snapshot?.documents
                     ?.mapNotNull { doc ->
                         runCatching {
@@ -455,7 +586,7 @@ class SecurityRepository @Inject constructor(
                                 id = doc.id,
                                 action = doc.getString("action").orEmpty(),
                                 params = (doc.get("params") as? Map<String, Any?>).orEmpty(),
-                                createdAt = doc.getTimestamp("createdAt"),
+                                createdAt = parseTimestampSafely(doc.get("createdAt")),
                                 status = doc.getString("status") ?: "pending",
                                 result = doc.getString("result")
                             )
@@ -465,7 +596,22 @@ class SecurityRepository @Inject constructor(
                     .orEmpty()
                 trySend(commands)
             }
-        awaitClose { registration.remove() }
+        awaitClose {
+            registration.remove()
+            remoteControlStatusTracker.setListening(false, null)
+        }
+    }
+
+    private fun parseTimestampSafely(raw: Any?): Timestamp? = when (raw) {
+        is Timestamp -> raw
+        is Date -> Timestamp(raw)
+        is Number -> {
+            val v = raw.toLong()
+            val millis = if (v in 1L..9_999_999_999L) v * 1000L else v
+            Timestamp(Date(millis))
+        }
+        is String -> runCatching { Timestamp(Date.from(Instant.parse(raw))) }.getOrNull()
+        else -> null
     }
 
     suspend fun updateCommandStatus(
@@ -483,6 +629,7 @@ class SecurityRepository @Inject constructor(
                 mapOf(
                     "status" to status,
                     "result" to result.take(500),
+                    "completedAt" to FieldValue.serverTimestamp(),
                     "executedAt" to FieldValue.serverTimestamp()
                 ),
                 SetOptions.merge()

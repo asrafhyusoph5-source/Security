@@ -238,6 +238,7 @@ data class DeviceDocument(
     val alarmOn: Boolean = false,
     val trustedNumbers: List<String> = emptyList(),
     val fcmToken: String? = null,
+    val serviceError: String? = null,
     val createdAt: Timestamp? = null
 )
 
@@ -280,6 +281,7 @@ data class RemoteCommand(
 
 data class ProtectionSettings(
     val onboardingCompleted: Boolean = false,
+    val setupComplete: Boolean = false,
     val deviceId: String = "",
     val deviceName: String = "",
     val deviceRegistered: Boolean = false,

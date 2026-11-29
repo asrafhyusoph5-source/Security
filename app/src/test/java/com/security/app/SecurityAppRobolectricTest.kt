@@ -7,8 +7,11 @@ import com.security.app.data.model.BuiltInCommandRole
 import com.security.app.data.model.CommandProfile
 import com.security.app.data.security.CommandConfigStore
 import com.security.app.data.security.PinManager
+import com.security.app.data.security.PinStorageState
 import com.security.app.data.security.PinVerifyResult
+import com.security.app.service.RemoteControlStatusTracker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -28,12 +31,17 @@ class SecurityAppRobolectricTest {
     }
 
     @Test
-    fun `pin verification and 5-failure lockout work as specified`() {
+    fun `pin verification, setupComplete persistence and 5-failure lockout work as specified`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val testPrefs = context.getSharedPreferences("test_pin_vault", Context.MODE_PRIVATE)
         val pinManager = PinManager(testPrefs)
         pinManager.clearAll()
+        assertEquals(PinStorageState.NOT_CONFIGURED, pinManager.getStorageState())
+        assertFalse(pinManager.isSetupComplete())
+
         pinManager.setPin("1234")
+        assertEquals(PinStorageState.READY, pinManager.getStorageState())
+        assertTrue(pinManager.isSetupComplete())
 
         val t0 = 1_000_000L
         assertTrue(pinManager.verifyPin("1234", t0) is PinVerifyResult.Success)
@@ -53,6 +61,24 @@ class SecurityAppRobolectricTest {
 
         val afterLockout = pinManager.verifyPin("1234", t0 + 5000L + PinManager.LOCKOUT_DURATION_MS + 1000L)
         assertTrue(afterLockout is PinVerifyResult.Success)
+    }
+
+    @Test
+    fun `remote control status tracker records listening state, commands and missing permissions`() {
+        val tracker = RemoteControlStatusTracker()
+        tracker.setServiceRunning(true)
+        tracker.setListening(true, null)
+        tracker.recordCommand("SIREN_ON", "done", "Siren turned ON")
+
+        val current = tracker.status.value
+        assertTrue(current.isServiceRunning)
+        assertTrue(current.isListening)
+        assertEquals("SIREN_ON", current.lastCommandAction)
+        assertEquals("done", current.lastCommandStatus)
+        assertNull(current.lastError)
+
+        tracker.setMissingPermissions(listOf("Precise Location"))
+        assertEquals("Missing permission(s): Precise Location", tracker.status.value.lastError)
     }
 
     @Test
