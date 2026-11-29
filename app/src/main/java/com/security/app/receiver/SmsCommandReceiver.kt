@@ -16,8 +16,6 @@ import javax.inject.Inject
 /**
  * Manifest-registered BroadcastReceiver listening for incoming SMS messages
  * (android.provider.Telephony.SMS_RECEIVED).
- * Parses case-insensitive commands ("STOLEN <PIN>", "STOP <PIN>", "LOCATE <PIN>")
- * and delegates authorization + execution to CommandDispatcher using goAsync().
  */
 @AndroidEntryPoint
 class SmsCommandReceiver : BroadcastReceiver() {
@@ -27,10 +25,14 @@ class SmsCommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
 
-        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        val messages = runCatching {
+            Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        }.getOrElse { err ->
+            Log.e(TAG, "Failed extracting SMS PDUs: ${err.message}", err)
+            return
+        }
         if (messages.isNullOrEmpty()) return
 
-        // Group multi-part SMS PDUs by originating address
         val groupedBySender = linkedMapOf<String, StringBuilder>()
         for (sms in messages) {
             val sender = sms.displayOriginatingAddress ?: sms.originatingAddress ?: continue
@@ -49,7 +51,7 @@ class SmsCommandReceiver : BroadcastReceiver() {
             } catch (e: Exception) {
                 Log.e(TAG, "Error processing SMS command: ${e.message}", e)
             } finally {
-                pendingResult.finish()
+                runCatching { pendingResult.finish() }
             }
         }
     }

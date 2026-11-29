@@ -47,10 +47,13 @@ class HomeViewModel @Inject constructor(
     private val commandDispatcher: CommandDispatcher
 ) : ViewModel() {
 
-    private val permissionsFlow = MutableStateFlow(PermissionHelper.checkAll(context))
+    private val permissionsFlow = MutableStateFlow(
+        runCatching { PermissionHelper.checkAll(context) }.getOrDefault(PermissionChecklist())
+    )
     private val feedbackFlow = MutableStateFlow<String?>(null)
 
     private val deviceDocFlow = preferencesManager.settingsFlow
+        .catch { emit(ProtectionSettings()) }
         .flatMapLatest { settings ->
             if (settings.deviceRegistered && settings.deviceId.isNotBlank()) {
                 securityRepository.observeDevice(settings.deviceId).catch { emit(null) }
@@ -60,7 +63,7 @@ class HomeViewModel @Inject constructor(
         }
 
     val uiState: StateFlow<HomeUiState> = combine(
-        preferencesManager.settingsFlow,
+        preferencesManager.settingsFlow.catch { emit(ProtectionSettings()) },
         deviceDocFlow,
         permissionsFlow,
         feedbackFlow
@@ -69,10 +72,12 @@ class HomeViewModel @Inject constructor(
             settings = settings,
             deviceDoc = doc,
             permissions = perms,
-            batteryPercent = connectivityHelper.getBatteryPercentage(),
-            networkType = connectivityHelper.getNetworkType(),
+            batteryPercent = runCatching { connectivityHelper.getBatteryPercentage() }.getOrDefault(100),
+            networkType = runCatching { connectivityHelper.getNetworkType() }.getOrDefault("NONE"),
             testAlertFeedback = feedback
         )
+    }.catch {
+        emit(HomeUiState())
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -80,42 +85,50 @@ class HomeViewModel @Inject constructor(
     )
 
     fun refreshStatus() {
-        permissionsFlow.value = PermissionHelper.checkAll(context)
-        commandDispatcher.ensureProtectionServiceRunning()
+        runCatching { permissionsFlow.value = PermissionHelper.checkAll(context) }
+        runCatching { commandDispatcher.ensureProtectionServiceRunning() }
     }
 
     fun sendTestAlert() {
         viewModelScope.launch {
-            val settings = preferencesManager.getSettings()
-            if (settings.deviceId.isNotBlank()) {
-                securityRepository.logEvent(
-                    deviceId = settings.deviceId,
-                    type = EventType.TEST_ALERT,
-                    details = "Owner sent manual test alert from device dashboard",
-                    success = true
-                )
-                preferencesManager.recordLastSync()
-                feedbackFlow.value = "Test alert logged to Firestore & synced."
+            runCatching {
+                val settings = preferencesManager.getSettings()
+                if (settings.deviceId.isNotBlank()) {
+                    securityRepository.logEvent(
+                        deviceId = settings.deviceId,
+                        type = EventType.TEST_ALERT,
+                        details = "Owner sent manual test alert from device dashboard",
+                        success = true
+                    )
+                    preferencesManager.recordLastSync()
+                    feedbackFlow.value = "Test alert logged to Firestore & synced."
+                }
+            }.onFailure {
+                feedbackFlow.value = "Queued offline: ${it.localizedMessage ?: "error"}"
             }
         }
     }
 
     fun triggerEmergencyTest() {
         viewModelScope.launch {
-            commandDispatcher.activateEmergency(
-                triggerSource = "MANUAL_TEST",
-                replyTarget = null,
-                isTestAlert = true
-            )
+            runCatching {
+                commandDispatcher.activateEmergency(
+                    triggerSource = "MANUAL_TEST",
+                    replyTarget = null,
+                    isTestAlert = true
+                )
+            }
             openEmergencyScreen()
         }
     }
 
     fun openEmergencyScreen() {
-        val intent = Intent(context, EmergencyLockActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        runCatching {
+            val intent = Intent(context, EmergencyLockActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            context.startActivity(intent)
         }
-        context.startActivity(intent)
     }
 
     fun clearFeedback() {

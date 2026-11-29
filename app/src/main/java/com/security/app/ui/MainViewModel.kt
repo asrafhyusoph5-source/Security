@@ -1,6 +1,7 @@
 package com.security.app.ui
 
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.security.app.data.local.PreferencesManager
@@ -15,6 +16,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -44,17 +46,20 @@ class MainViewModel @Inject constructor(
     private val commandDispatcher: CommandDispatcher
 ) : ViewModel() {
 
-    private val permissionsFlow = MutableStateFlow(PermissionHelper.checkAll(context))
+    private val permissionsFlow = MutableStateFlow(
+        runCatching { PermissionHelper.checkAll(context) }.getOrDefault(PermissionChecklist())
+    )
 
     val rootState: StateFlow<AppRootState> = combine(
-        authRepository.currentUserFlow,
-        preferencesManager.settingsFlow,
+        authRepository.currentUserFlow.catch { emit(null) },
+        preferencesManager.settingsFlow.catch { emit(ProtectionSettings()) },
         permissionsFlow
     ) { user, settings, perms ->
+        val hasPin = runCatching { pinManager.hasPin() }.getOrDefault(false)
         val dest = when {
             !settings.onboardingCompleted -> StartDestination.Onboarding
             user == null -> StartDestination.Auth
-            !settings.deviceRegistered || !pinManager.hasPin() -> StartDestination.Setup
+            !settings.deviceRegistered || !hasPin -> StartDestination.Setup
             else -> StartDestination.Home
         }
         AppRootState(
@@ -63,6 +68,9 @@ class MainViewModel @Inject constructor(
             settings = settings,
             permissions = perms
         )
+    }.catch { err ->
+        Log.e(TAG, "Root state error: ${err.message}", err)
+        emit(AppRootState(startDestination = StartDestination.Onboarding))
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -70,18 +78,28 @@ class MainViewModel @Inject constructor(
     )
 
     fun refreshPermissions() {
-        permissionsFlow.value = PermissionHelper.checkAll(context)
+        runCatching {
+            permissionsFlow.value = PermissionHelper.checkAll(context)
+        }.onFailure { Log.e(TAG, "refreshPermissions failed: ${it.message}", it) }
+
         viewModelScope.launch {
-            val settings = preferencesManager.getSettings()
-            if (settings.deviceRegistered && !settings.emergencyActive) {
-                commandDispatcher.ensureProtectionServiceRunning()
-            }
+            runCatching {
+                val settings = preferencesManager.getSettings()
+                if (settings.deviceRegistered && !settings.emergencyActive) {
+                    commandDispatcher.ensureProtectionServiceRunning()
+                }
+            }.onFailure { Log.e(TAG, "Post-permission service check failed: ${it.message}", it) }
         }
     }
 
     fun completeOnboarding() {
         viewModelScope.launch {
-            preferencesManager.setOnboardingCompleted(true)
+            runCatching { preferencesManager.setOnboardingCompleted(true) }
+                .onFailure { Log.e(TAG, "completeOnboarding failed: ${it.message}", it) }
         }
+    }
+
+    companion object {
+        private const val TAG = "MainViewModel"
     }
 }

@@ -97,6 +97,7 @@ private data class PermissionStep(
     val icon: ImageVector,
     val isGranted: Boolean,
     val isRequired: Boolean,
+    val enabled: Boolean = true,
     val onGrant: () -> Unit
 )
 
@@ -371,12 +372,14 @@ private fun PermissionWizardContent(
                 isGranted = permissions.smsReceive && permissions.smsSend,
                 isRequired = true,
                 onGrant = {
-                    smsLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.RECEIVE_SMS,
-                            Manifest.permission.SEND_SMS
+                    runCatching {
+                        smsLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.RECEIVE_SMS,
+                                Manifest.permission.SEND_SMS
+                            )
                         )
-                    )
+                    }
                 }
             ),
             PermissionStep(
@@ -387,31 +390,34 @@ private fun PermissionWizardContent(
                 isGranted = permissions.fineLocation,
                 isRequired = true,
                 onGrant = {
-                    fineLocationLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )
-                    )
-                }
-            ),
-            PermissionStep(
-                id = "bg_loc",
-                title = "Background Location (All the time)",
-                rationale = "Keeps transmitting GPS coordinates even when the screen is off or the app is closed.",
-                icon = Icons.Default.LocationOn,
-                isGranted = permissions.backgroundLocation,
-                isRequired = false,
-                onGrant = {
-                    if (!permissions.fineLocation) {
+                    runCatching {
                         fineLocationLauncher.launch(
                             arrayOf(
                                 Manifest.permission.ACCESS_FINE_LOCATION,
                                 Manifest.permission.ACCESS_COARSE_LOCATION
                             )
                         )
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                    }
+                }
+            ),
+            PermissionStep(
+                id = "bg_loc",
+                title = "Background Location (All the time)",
+                rationale = if (permissions.fineLocation) {
+                    "Keeps transmitting GPS coordinates even when the screen is off or the app is closed."
+                } else {
+                    "Grant Precise Location first, then enable Background Location ('Allow all the time')."
+                },
+                icon = Icons.Default.LocationOn,
+                isGranted = permissions.backgroundLocation,
+                isRequired = false,
+                enabled = permissions.fineLocation,
+                onGrant = {
+                    // Never request ACCESS_BACKGROUND_LOCATION before ACCESS_FINE_LOCATION is granted
+                    if (permissions.fineLocation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching {
+                            bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                        }
                     }
                 }
             ),
@@ -424,7 +430,9 @@ private fun PermissionWizardContent(
                 isRequired = true,
                 onGrant = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        runCatching {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     }
                 }
             ),
@@ -436,7 +444,9 @@ private fun PermissionWizardContent(
                 isGranted = permissions.camera,
                 isRequired = false,
                 onGrant = {
-                    cameraLauncher.launch(Manifest.permission.CAMERA)
+                    runCatching {
+                        cameraLauncher.launch(Manifest.permission.CAMERA)
+                    }
                 }
             ),
             PermissionStep(
@@ -450,7 +460,9 @@ private fun PermissionWizardContent(
                     runCatching {
                         settingsLauncher.launch(PermissionHelper.batteryOptimizationIntent(context))
                     }.onFailure {
-                        settingsLauncher.launch(PermissionHelper.appDetailsSettingsIntent(context))
+                        runCatching {
+                            settingsLauncher.launch(PermissionHelper.appDetailsSettingsIntent(context))
+                        }
                     }
                 }
             ),
@@ -483,7 +495,7 @@ private fun PermissionWizardContent(
         )
     }
 
-    val nextPendingStep = steps.firstOrNull { !it.isGranted }
+    val nextPendingStep = steps.firstOrNull { !it.isGranted && it.enabled }
 
     Column(
         modifier = Modifier
@@ -598,9 +610,10 @@ private fun PermissionWizardContent(
                         } else {
                             FilledTonalButton(
                                 onClick = step.onGrant,
+                                enabled = step.enabled,
                                 modifier = Modifier.testTag("grant_${step.id}_button")
                             ) {
-                                Text("Grant")
+                                Text(if (step.enabled) "Grant" else "Step 2 First")
                             }
                         }
                     }

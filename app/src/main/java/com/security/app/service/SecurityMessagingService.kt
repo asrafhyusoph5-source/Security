@@ -28,7 +28,11 @@ class SecurityMessagingService : FirebaseMessagingService() {
         super.onNewToken(token)
         Log.d(TAG, "FCM token refreshed")
         scope.launch {
-            securityRepository.updateFcmToken(token)
+            runCatching {
+                securityRepository.updateFcmToken(token)
+            }.onFailure {
+                Log.e(TAG, "Failed to update FCM token: ${it.message}", it)
+            }
         }
     }
 
@@ -37,7 +41,11 @@ class SecurityMessagingService : FirebaseMessagingService() {
         val command = message.data["command"] ?: return
         Log.d(TAG, "Received FCM command: $command")
         scope.launch {
-            commandDispatcher.handleFcmCommand(command)
+            runCatching {
+                commandDispatcher.handleFcmCommand(command)
+            }.onFailure {
+                Log.e(TAG, "Failed to handle FCM command: ${it.message}", it)
+            }
         }
     }
 

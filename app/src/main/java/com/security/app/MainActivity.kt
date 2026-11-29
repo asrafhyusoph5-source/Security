@@ -2,6 +2,7 @@ package com.security.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,7 +23,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
+            .onFailure { Log.w(TAG, "enableEdgeToEdge failed: ${it.message}") }
 
         setContent {
             SecurityTheme(darkTheme = true) {
@@ -31,11 +33,15 @@ class MainActivity : ComponentActivity() {
                 // If emergency mode is active when user opens launcher, immediately route to lock screen
                 LaunchedEffect(rootState.settings.emergencyActive) {
                     if (rootState.settings.emergencyActive) {
-                        startActivity(
-                            Intent(this@MainActivity, EmergencyLockActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            }
-                        )
+                        runCatching {
+                            startActivity(
+                                Intent(this@MainActivity, EmergencyLockActivity::class.java).apply {
+                                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                }
+                            )
+                        }.onFailure {
+                            Log.e(TAG, "Failed launching EmergencyLockActivity: ${it.message}", it)
+                        }
                     }
                 }
 
@@ -50,6 +56,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        mainViewModel.refreshPermissions()
+        runCatching { mainViewModel.refreshPermissions() }
+            .onFailure { Log.w(TAG, "onResume refreshPermissions failed: ${it.message}") }
+    }
+
+    companion object {
+        private const val TAG = "MainActivity"
     }
 }

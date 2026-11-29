@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.ContextCompat
 
 data class PermissionChecklist(
@@ -44,13 +45,14 @@ data class PermissionChecklist(
 }
 
 object PermissionHelper {
+    private const val TAG = "PermissionHelper"
 
     fun checkAll(context: Context): PermissionChecklist {
         val smsReceive = hasPerm(context, Manifest.permission.RECEIVE_SMS)
         val smsSend = hasPerm(context, Manifest.permission.SEND_SMS)
         val fineLoc = hasPerm(context, Manifest.permission.ACCESS_FINE_LOCATION)
         val bgLoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            hasPerm(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            fineLoc && hasPerm(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
         } else {
             fineLoc
         }
@@ -61,13 +63,28 @@ object PermissionHelper {
         }
         val camera = hasPerm(context, Manifest.permission.CAMERA)
 
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val batteryIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        val batteryIgnored = runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrElse {
+            Log.w(TAG, "Failed checking battery optimization status: ${it.message}")
+            false
+        }
 
-        val drawOverApps = Settings.canDrawOverlays(context)
+        val drawOverApps = runCatching {
+            Settings.canDrawOverlays(context)
+        }.getOrElse {
+            Log.w(TAG, "Failed checking overlay permission: ${it.message}")
+            false
+        }
 
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        val dndAccess = nm?.isNotificationPolicyAccessGranted == true
+        val dndAccess = runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.isNotificationPolicyAccessGranted == true
+        }.getOrElse {
+            Log.w(TAG, "Failed checking DND policy access: ${it.message}")
+            false
+        }
 
         return PermissionChecklist(
             smsReceive = smsReceive,
@@ -82,8 +99,24 @@ object PermissionHelper {
         )
     }
 
+    fun hasLocationForegroundPermission(context: Context): Boolean =
+        hasPerm(context, Manifest.permission.ACCESS_FINE_LOCATION) ||
+            hasPerm(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+
+    fun hasNotificationPermission(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            true
+        }
+
     private fun hasPerm(context: Context, permission: String): Boolean =
-        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+        runCatching {
+            ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+        }.getOrElse {
+            Log.w(TAG, "Permission check failed for $permission: ${it.message}")
+            false
+        }
 
     fun batteryOptimizationIntent(context: Context): Intent =
         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {

@@ -4,10 +4,12 @@ import android.content.Context
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.util.Log
 import androidx.work.WorkManager
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -27,29 +29,64 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object AppModule {
 
-    @Provides
-    @Singleton
-    fun provideFirebaseAuth(): FirebaseAuth = Firebase.auth
+    private const val TAG = "AppModule"
+
+    private fun ensureFirebaseInitialized(context: Context) {
+        runCatching {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+        }.onFailure { Log.e(TAG, "FirebaseApp.initializeApp failed: ${it.message}", it) }
+    }
 
     @Provides
     @Singleton
-    fun provideFirebaseFirestore(): FirebaseFirestore {
-        val db = Firebase.firestore
-        // Enable generous persistent disk cache so emergency location/event writes queue offline
-        val settings = FirebaseFirestoreSettings.Builder()
-            .setLocalCacheSettings(
-                PersistentCacheSettings.newBuilder()
-                    .setSizeBytes(50L * 1024L * 1024L)
-                    .build()
-            )
-            .build()
-        runCatching { db.firestoreSettings = settings }
+    fun provideFirebaseAuth(@ApplicationContext context: Context): FirebaseAuth {
+        ensureFirebaseInitialized(context)
+        return try {
+            Firebase.auth
+        } catch (t: Throwable) {
+            Log.e(TAG, "FirebaseAuth init failed: ${t.message}", t)
+            FirebaseAuth.getInstance()
+        }
+    }
+
+    @Provides
+    @Singleton
+    fun provideFirebaseFirestore(@ApplicationContext context: Context): FirebaseFirestore {
+        ensureFirebaseInitialized(context)
+        val db = try {
+            Firebase.firestore
+        } catch (t: Throwable) {
+            Log.e(TAG, "FirebaseFirestore init failed: ${t.message}", t)
+            FirebaseFirestore.getInstance()
+        }
+        runCatching {
+            val settings = FirebaseFirestoreSettings.Builder()
+                .setLocalCacheSettings(
+                    PersistentCacheSettings.newBuilder()
+                        .setSizeBytes(50L * 1024L * 1024L)
+                        .build()
+                )
+                .build()
+            db.firestoreSettings = settings
+        }.onFailure {
+            Log.w(TAG, "Could not apply Firestore cache settings: ${it.message}")
+        }
         return db
     }
 
     @Provides
     @Singleton
-    fun provideFirebaseMessaging(): FirebaseMessaging = Firebase.messaging
+    fun provideFirebaseMessaging(@ApplicationContext context: Context): FirebaseMessaging {
+        ensureFirebaseInitialized(context)
+        return try {
+            Firebase.messaging
+        } catch (t: Throwable) {
+            Log.e(TAG, "FirebaseMessaging init failed: ${t.message}", t)
+            FirebaseMessaging.getInstance()
+        }
+    }
 
     @Provides
     @Singleton

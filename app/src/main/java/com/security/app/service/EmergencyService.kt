@@ -1,16 +1,13 @@
 package com.security.app.service
 
-import android.Manifest
 import android.app.Service
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.security.app.data.local.PreferencesManager
 import com.security.app.data.model.DeviceStatus
 import com.security.app.data.repository.SecurityRepository
@@ -19,6 +16,7 @@ import com.security.app.hardware.LocationTracker
 import com.security.app.hardware.SirenController
 import com.security.app.hardware.TorchController
 import com.security.app.ui.emergency.EmergencyLockActivity
+import com.security.app.ui.permissions.PermissionHelper
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,12 +29,8 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Foreground Service (foregroundServiceType="location") executing the full anti-theft response:
- * 1. Connectivity monitor + 30s Wi-Fi retry loop + SMS location fallback if offline.
- * 2. SOS flashlight strobe (... --- ...).
- * 3. Battery-aware high-accuracy GPS tracking (10s normal, 60s when battery < 15%) + network fallback.
- * 4. Loud looping siren over USAGE_ALARM + volume-down re-raise watchdog.
- * 5. Full-screen over-lock-screen EmergencyLockActivity requiring PIN to disarm.
+ * Foreground Service (foregroundServiceType="location") executing the full anti-theft response.
+ * Verifies location permission before calling startForeground on Android 14+ to prevent SecurityException.
  */
 @AndroidEntryPoint
 class EmergencyService : Service() {
@@ -56,14 +50,21 @@ class EmergencyService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        SecurityNotifications.createChannels(this)
+        runCatching { SecurityNotifications.createChannels(this) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Always call startForeground immediately to satisfy Android 12+/14/15 FGS contract
-        startAsForeground()
+        if (!PermissionHelper.hasLocationForegroundPermission(this)) {
+            Log.e(TAG, "Cannot start location foreground service without location permission.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
-        // If restarted by OS (START_STICKY with null intent), check persisted emergency flag
+        if (!startAsForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         if (intent == null && !preferencesManager.isEmergencyActiveSync()) {
             stopSelf()
             return START_NOT_STICKY
@@ -99,31 +100,23 @@ class EmergencyService : Service() {
         return START_STICKY
     }
 
-    private fun startAsForeground() {
-        val notification = SecurityNotifications.buildEmergencyNotification(this)
-        val hasLocation = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val fgType = if (hasLocation) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+    private fun startAsForeground(): Boolean {
+        return runCatching {
+            val notification = SecurityNotifications.buildEmergencyNotification(this)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    SecurityNotifications.NOTIFICATION_ID_EMERGENCY,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                )
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                startForeground(SecurityNotifications.NOTIFICATION_ID_EMERGENCY, notification)
             }
-            ServiceCompat.startForeground(
-                this,
-                SecurityNotifications.NOTIFICATION_ID_EMERGENCY,
-                notification,
-                fgType
-            )
-        } else {
-            startForeground(SecurityNotifications.NOTIFICATION_ID_EMERGENCY, notification)
+            true
+        }.getOrElse { err ->
+            Log.e(TAG, "EmergencyService startForeground failed: ${err.message}", err)
+            false
         }
     }
 
@@ -137,7 +130,6 @@ class EmergencyService : Service() {
                 val battery = connectivityHelper.getBatteryPercentage()
                 val networkType = connectivityHelper.getNetworkType()
 
-                // Queue/write to Firestore (automatically persists offline and syncs on reconnect)
                 securityRepository.queueOrWriteLocationFix(
                     deviceId = deviceId,
                     lat = location.latitude,
@@ -152,7 +144,6 @@ class EmergencyService : Service() {
                 )
                 preferencesManager.recordLastSync(location.latitude, location.longitude)
 
-                // If offline and SMS fallback is enabled, send SMS location every 2 minutes
                 if (networkType == "NONE" && settings.smsFallbackEnabled && settings.ownerPhone.isNotBlank()) {
                     val now = System.currentTimeMillis()
                     if (now - lastSmsFallbackEpochMs >= SMS_FALLBACK_COOLDOWN_MS) {
@@ -177,7 +168,6 @@ class EmergencyService : Service() {
 
                 if (!connectivityHelper.isOnline()) {
                     connectivityHelper.tryEnableWifiWhereAllowed()
-                    // If still offline and no GPS fix triggered an SMS yet, send last known coordinates via SMS
                     if (smsFallbackEnabled && ownerPhone.isNotBlank()) {
                         val now = System.currentTimeMillis()
                         if (now - lastSmsFallbackEpochMs >= SMS_FALLBACK_COOLDOWN_MS) {
@@ -223,11 +213,15 @@ class EmergencyService : Service() {
     }
 
     private fun acquirePartialWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Security:EmergencyWakeLock").apply {
-            setReferenceCounted(false)
-            acquire(60 * 60 * 1000L) // 1 hour renewable
+        runCatching {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Security:EmergencyWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(60 * 60 * 1000L)
+            }
+        }.onFailure {
+            Log.w(TAG, "Failed acquiring wake lock: ${it.message}")
         }
     }
 

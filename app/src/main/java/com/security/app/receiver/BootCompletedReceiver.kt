@@ -34,7 +34,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             return
         }
 
-        val pendingResult = goAsync()
+        val pendingResult = runCatching { goAsync() }.getOrNull()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val settings = preferencesManager.getSettings()
@@ -43,12 +43,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 if (settings.emergencyActive || preferencesManager.isEmergencyActiveSync()) {
                     Log.w(TAG, "Restoring EMERGENCY MODE after $action")
                     if (settings.deviceId.isNotBlank()) {
-                        securityRepository.logEvent(
-                            deviceId = settings.deviceId,
-                            type = EventType.BOOT_RESTORED,
-                            details = "Emergency mode restored automatically after $action",
-                            success = true
-                        )
+                        runCatching {
+                            securityRepository.logEvent(
+                                deviceId = settings.deviceId,
+                                type = EventType.BOOT_RESTORED,
+                                details = "Emergency mode restored automatically after $action",
+                                success = true
+                            )
+                        }
                     }
                     commandDispatcher.startEmergencyServiceOrFallback("BOOT_RESTORE")
                 } else {
@@ -57,7 +59,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             } catch (e: Exception) {
                 Log.e(TAG, "Boot recovery failed: ${e.message}", e)
             } finally {
-                pendingResult.finish()
+                runCatching { pendingResult?.finish() }
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.security.app.data.repository
 
+import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
@@ -26,16 +27,23 @@ class AuthRepository @Inject constructor(
         val listener = FirebaseAuth.AuthStateListener { auth ->
             trySend(auth.currentUser)
         }
-        firebaseAuth.addAuthStateListener(listener)
-        trySend(firebaseAuth.currentUser)
-        awaitClose { firebaseAuth.removeAuthStateListener(listener) }
+        try {
+            firebaseAuth.addAuthStateListener(listener)
+            trySend(firebaseAuth.currentUser)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed attaching AuthStateListener: ${t.message}", t)
+            trySend(null)
+        }
+        awaitClose {
+            runCatching { firebaseAuth.removeAuthStateListener(listener) }
+        }
     }
 
     val currentUser: FirebaseUser?
-        get() = firebaseAuth.currentUser
+        get() = runCatching { firebaseAuth.currentUser }.getOrNull()
 
     val currentUid: String?
-        get() = firebaseAuth.currentUser?.uid
+        get() = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
 
     suspend fun signIn(email: String, password: String): Result<FirebaseUser> {
         return try {
@@ -64,12 +72,12 @@ class AuthRepository @Inject constructor(
 
     suspend fun signOut() {
         withContext(NonCancellable) {
-            firebaseAuth.signOut()
+            runCatching { firebaseAuth.signOut() }
         }
     }
 
     suspend fun deleteAccountAndAllData(): Result<Unit> {
-        val user = firebaseAuth.currentUser
+        val user = currentUser
             ?: return Result.failure(IllegalStateException("No authenticated user"))
 
         return try {
@@ -92,5 +100,9 @@ class AuthRepository @Inject constructor(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    companion object {
+        private const val TAG = "AuthRepository"
     }
 }

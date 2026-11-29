@@ -1,10 +1,7 @@
 package com.security.app.domain
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.work.Data
@@ -21,6 +18,7 @@ import com.security.app.data.security.PinVerifyResult
 import com.security.app.hardware.ConnectivityHelper
 import com.security.app.service.EmergencyService
 import com.security.app.service.ProtectionService
+import com.security.app.ui.permissions.PermissionHelper
 import com.security.app.worker.EmergencyFallbackWorker
 import com.security.app.worker.LocateWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -37,7 +35,7 @@ class CommandDispatcher @Inject constructor(
     private val workManager: WorkManager
 ) {
     suspend fun handleIncomingSms(sender: String, body: String) {
-        val parsed = SmsCommandParser.parse(body) ?: return // Ignore malformed messages silently
+        val parsed = SmsCommandParser.parse(body) ?: return
         val settings = preferencesManager.getSettings()
         if (!settings.deviceRegistered || settings.deviceId.isBlank() || !pinManager.hasPin()) {
             Log.w(TAG, "SMS command received before device setup completed; ignoring.")
@@ -46,9 +44,6 @@ class CommandDispatcher @Inject constructor(
 
         val isTrusted = SmsCommandParser.isTrustedSender(sender, settings.trustedNumbers)
 
-        // Authorize command:
-        // If a PIN was provided, always validate it (and enforce 5-failure / 10-min lockout).
-        // If no PIN was provided, allow only if sender is in trustedNumbers AND allowTrustedWithoutPin is enabled.
         val authorized = if (parsed.pin != null) {
             when (val result = pinManager.verifyPin(parsed.pin)) {
                 is PinVerifyResult.Success -> true
@@ -168,7 +163,6 @@ class CommandDispatcher @Inject constructor(
             )
         }
 
-        // Send SMS confirmation to sender & alert SMS to registered owner phone
         if (!replyTarget.isNullOrBlank()) {
             connectivityHelper.sendSms(replyTarget, "Security activated. Tracking started.")
         }
@@ -192,11 +186,12 @@ class CommandDispatcher @Inject constructor(
         val settings = preferencesManager.getSettings()
         preferencesManager.setEmergencyActive(false, "")
 
-        // Stop service
         runCatching {
             context.stopService(Intent(context, EmergencyService::class.java))
         }
-        workManager.cancelUniqueWork(EmergencyFallbackWorker.WORK_NAME)
+        runCatching {
+            workManager.cancelUniqueWork(EmergencyFallbackWorker.WORK_NAME)
+        }
 
         if (settings.deviceId.isNotBlank()) {
             securityRepository.updateDeviceStatus(
@@ -224,32 +219,48 @@ class CommandDispatcher @Inject constructor(
     }
 
     fun dispatchLocateReply(replyTarget: String?, source: String) {
-        val input = Data.Builder()
-            .putString(LocateWorker.KEY_REPLY_TARGET, replyTarget.orEmpty())
-            .putString(LocateWorker.KEY_SOURCE, source)
-            .build()
+        runCatching {
+            val input = Data.Builder()
+                .putString(LocateWorker.KEY_REPLY_TARGET, replyTarget.orEmpty())
+                .putString(LocateWorker.KEY_SOURCE, source)
+                .build()
 
-        val request = OneTimeWorkRequestBuilder<LocateWorker>()
-            .setInputData(input)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .build()
+            val request = OneTimeWorkRequestBuilder<LocateWorker>()
+                .setInputData(input)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build()
 
-        workManager.enqueueUniqueWork(
-            LocateWorker.WORK_NAME,
-            ExistingWorkPolicy.REPLACE,
-            request
-        )
+            workManager.enqueueUniqueWork(
+                LocateWorker.WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+        }.onFailure {
+            Log.e(TAG, "Failed enqueueing LocateWorker: ${it.message}", it)
+        }
     }
 
     fun startEmergencyServiceOrFallback(triggerSource: String) {
-        val serviceIntent = Intent(context, EmergencyService::class.java).apply {
-            action = EmergencyService.ACTION_START_EMERGENCY
-            putExtra(EmergencyService.EXTRA_TRIGGER_SOURCE, triggerSource)
+        // Android 14+ forbids starting a foregroundServiceType="location" service without location permission
+        val canStartLocationFgs = PermissionHelper.hasLocationForegroundPermission(context)
+        if (canStartLocationFgs) {
+            val serviceIntent = Intent(context, EmergencyService::class.java).apply {
+                action = EmergencyService.ACTION_START_EMERGENCY
+                putExtra(EmergencyService.EXTRA_TRIGGER_SOURCE, triggerSource)
+            }
+            val started = runCatching {
+                ContextCompat.startForegroundService(context, serviceIntent)
+                true
+            }.getOrElse { e ->
+                Log.w(TAG, "Foreground service start blocked (${e.javaClass.simpleName}); using WorkManager fallback.")
+                false
+            }
+            if (started) return
+        } else {
+            Log.w(TAG, "Location permission not granted; routing emergency activation through WorkManager fallback.")
         }
-        try {
-            ContextCompat.startForegroundService(context, serviceIntent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Foreground service start blocked (${e.javaClass.simpleName}); launching expedited WorkManager fallback.")
+
+        runCatching {
             val input = Data.Builder()
                 .putString(EmergencyFallbackWorker.KEY_TRIGGER_SOURCE, triggerSource)
                 .build()
@@ -262,19 +273,18 @@ class CommandDispatcher @Inject constructor(
                 ExistingWorkPolicy.REPLACE,
                 fallbackWork
             )
+        }.onFailure {
+            Log.e(TAG, "EmergencyFallbackWorker enqueue failed: ${it.message}", it)
         }
     }
 
     fun ensureProtectionServiceRunning() {
         if (!preferencesManager.isDeviceRegisteredSync()) return
-        val hasNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else true
+        // Android 14+ requires both POST_NOTIFICATIONS (API 33+) and location permission
+        // before starting a foregroundServiceType="location" service.
+        if (!PermissionHelper.hasNotificationPermission(context)) return
+        if (!PermissionHelper.hasLocationForegroundPermission(context)) return
 
-        if (!hasNotifications) return
         runCatching {
             ContextCompat.startForegroundService(
                 context,

@@ -3,6 +3,7 @@ package com.security.app.ui.emergency
 import android.app.KeyguardManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,14 +21,17 @@ class EmergencyLockActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureLockScreenFlags()
-        enableEdgeToEdge()
+        runCatching { configureLockScreenFlags() }
+            .onFailure { Log.w(TAG, "Failed setting lock-screen flags: ${it.message}") }
+        runCatching { enableEdgeToEdge() }
+            .onFailure { Log.w(TAG, "enableEdgeToEdge failed: ${it.message}") }
 
         setContent {
             SecurityTheme(darkTheme = true) {
                 EmergencyLockScreen(
                     onDisarmed = {
-                        finishAndRemoveTask()
+                        runCatching { finishAndRemoveTask() }
+                            .onFailure { finish() }
                     }
                 )
             }
@@ -49,5 +53,9 @@ class EmergencyLockActivity : ComponentActivity() {
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    companion object {
+        private const val TAG = "EmergencyLockActivity"
     }
 }
