@@ -1,0 +1,175 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUser(data) {
+      return data.uid is string && data.uid == request.auth.uid &&
+             data.email is string && data.email.size() <= 254 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
+             !('pin' in data) && !('pinHash' in data);
+    }
+
+    function isValidLastLocation(loc) {
+      return loc is map &&
+             loc.keys().hasAll(['lat', 'lng', 'accuracy']) &&
+             loc.keys().hasOnly(['lat', 'lng', 'accuracy', 'timestamp']) &&
+             loc.lat is number && loc.lat >= -90 && loc.lat <= 90 &&
+             loc.lng is number && loc.lng >= -180 && loc.lng <= 180 &&
+             loc.accuracy is number && loc.accuracy >= 0 &&
+             (!('timestamp' in loc) || (loc.timestamp is timestamp && loc.timestamp <= request.time));
+    }
+
+    function isValidDevice(data) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 100 &&
+             data.status in ['PROTECTED', 'EMERGENCY', 'OFFLINE'] &&
+             data.battery is int && data.battery >= 0 && data.battery <= 100 &&
+             data.networkType is string && data.networkType.size() <= 32 &&
+             data.flashlightOn is bool &&
+             data.alarmOn is bool &&
+             data.trustedNumbers is list && data.trustedNumbers.size() <= 20 &&
+             (data.trustedNumbers.size() == 0 || data.trustedNumbers[0] is string) &&
+             (!('lastLocation' in data) || isValidLastLocation(data.lastLocation)) &&
+             (!('lastSeen' in data) || (data.lastSeen is timestamp && data.lastSeen <= request.time)) &&
+             (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             !('pin' in data) && !('pinHash' in data);
+    }
+
+    function isValidLocationPoint(data) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+             data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+             data.accuracy is number && data.accuracy >= 0 &&
+             data.speed is number && data.speed >= 0 &&
+             data.battery is int && data.battery >= 0 && data.battery <= 100 &&
+             data.networkType is string && data.networkType.size() <= 32 &&
+             data.timestamp is timestamp && data.timestamp <= request.time;
+    }
+
+    function isValidSecurityEvent(data) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.type is string && data.type.size() >= 1 && data.type.size() <= 64 &&
+             data.details is string && data.details.size() <= 500 &&
+             data.success is bool &&
+             (!('sender' in data) || (data.sender is string && data.sender.size() <= 64)) &&
+             data.timestamp is timestamp && data.timestamp <= request.time;
+    }
+
+    // Users collection: strict owner-only isolation
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'phone', 'createdAt', 'updatedAt']) &&
+                       isValidUser(incoming());
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().uid == existing().uid &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'phone', 'createdAt', 'updatedAt']) &&
+                       isValidUser(incoming());
+
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Devices collection: strict owner-only access
+    match /devices/{deviceId} {
+      allow get: if isSignedIn() && isValidId(deviceId) && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(deviceId) &&
+                       incoming().keys().hasAll([
+                         'ownerUid', 'name', 'model', 'status',
+                         'battery', 'networkType', 'flashlightOn', 'alarmOn',
+                         'trustedNumbers', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerUid', 'name', 'model', 'status',
+                         'lastLocation', 'lastSeen', 'battery', 'networkType',
+                         'flashlightOn', 'alarmOn', 'trustedNumbers', 'fcmToken', 'createdAt'
+                       ]) &&
+                       isValidDevice(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(deviceId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       incoming().keys().hasOnly([
+                         'ownerUid', 'name', 'model', 'status',
+                         'lastLocation', 'lastSeen', 'battery', 'networkType',
+                         'flashlightOn', 'alarmOn', 'trustedNumbers', 'fcmToken', 'createdAt'
+                       ]) &&
+                       isValidDevice(incoming());
+
+      allow delete: if isSignedIn() && isValidId(deviceId) && existing().ownerUid == request.auth.uid;
+
+      // Subcollection: GPS tracking fixes
+      match /locations/{locationId} {
+        allow get: if isSignedIn() && isValidId(locationId) && existing().ownerUid == request.auth.uid;
+        allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(locationId) &&
+                         incoming().keys().hasAll([
+                           'ownerUid', 'lat', 'lng', 'accuracy', 'speed',
+                           'timestamp', 'battery', 'networkType'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'lat', 'lng', 'accuracy', 'speed',
+                           'timestamp', 'battery', 'networkType'
+                         ]) &&
+                         isValidLocationPoint(incoming());
+
+        allow update: if false; // Location fixes are immutable telemetry records
+        allow delete: if isSignedIn() && isValidId(locationId) && existing().ownerUid == request.auth.uid;
+      }
+
+      // Subcollection: Security events & command audit log
+      match /events/{eventId} {
+        allow get: if isSignedIn() && isValidId(eventId) && existing().ownerUid == request.auth.uid;
+        allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(eventId) &&
+                         incoming().keys().hasAll(['ownerUid', 'type', 'timestamp', 'details', 'success']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'type', 'timestamp', 'details', 'sender', 'success']) &&
+                         isValidSecurityEvent(incoming());
+
+        allow update: if false; // Audit log events are immutable
+        allow delete: if isSignedIn() && isValidId(eventId) && existing().ownerUid == request.auth.uid;
+      }
+    }
+  }
+}

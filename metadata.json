@@ -1,0 +1,6 @@
+{
+  "name": "Security",
+  "description": "Anti-Theft Emergency Activation System with SMS remote triggers, GPS tracking, SOS strobe, and lock-screen alarm.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

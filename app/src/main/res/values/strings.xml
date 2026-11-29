@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Security</string>
+    <string name="channel_protection_name">Protection Status</string>
+    <string name="channel_protection_desc">Persistent notification showing anti-theft SMS protection is active</string>
+    <string name="channel_emergency_name">Emergency Siren &amp; Lock</string>
+    <string name="channel_emergency_desc">High-priority full-screen emergency alarm when device is reported stolen</string>
+    <string name="channel_alerts_name">Security Alerts</string>
+    <string name="channel_alerts_desc">Remote command confirmations and security events</string>
+</resources>

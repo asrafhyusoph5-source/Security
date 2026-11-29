@@ -1,0 +1,539 @@
+package com.security.app.ui.settings
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Policy
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.security.app.ui.theme.CrimsonContainer
+import com.security.app.ui.theme.CrimsonPrimary
+import com.security.app.ui.theme.SecurityBlack
+import com.security.app.ui.theme.SecuritySurfaceElevated
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onOpenBatteryGuide: () -> Unit,
+    onOpenPrivacy: () -> Unit,
+    viewModel: SettingsViewModel = hiltViewModel()
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var showChangePinDialog by remember { mutableStateOf(false) }
+    var showDeleteDeviceDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+
+    var ownerPhoneDraft by remember(state.settings.ownerPhone) {
+        mutableStateOf(state.settings.ownerPhone)
+    }
+    var trustedDraft by remember(state.settings.trustedNumbers) {
+        mutableStateOf(state.settings.trustedNumbers)
+    }
+    var trustedInput by remember { mutableStateOf("") }
+    var lockMsgDraft by remember(state.settings.lockScreenMessage) {
+        mutableStateOf(state.settings.lockScreenMessage)
+    }
+
+    LaunchedEffect(state.statusMessage, state.errorMessage) {
+        val msg = state.statusMessage ?: state.errorMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearMessages()
+        }
+    }
+
+    Scaffold(
+        containerColor = SecurityBlack,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Protection Settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SecurityBlack)
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 600.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Emergency Features
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("Emergency Response Modules", style = MaterialTheme.typography.titleMedium)
+
+                            SettingsSwitchRow(
+                                title = "SOS Flashlight Strobe",
+                                subtitle = "Strobe ... --- ... using rear camera flash",
+                                checked = state.settings.flashlightEnabled,
+                                onCheckedChange = viewModel::toggleFlashlight
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            SettingsSwitchRow(
+                                title = "Max-Volume Alarm Siren",
+                                subtitle = "Overrides silent mode & locks alarm volume at max",
+                                checked = state.settings.alarmEnabled,
+                                onCheckedChange = viewModel::toggleAlarm
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            SettingsSwitchRow(
+                                title = "Offline SMS Location Fallback",
+                                subtitle = "Send GPS coordinates by SMS when offline",
+                                checked = state.settings.smsFallbackEnabled,
+                                onCheckedChange = viewModel::toggleSmsFallback
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            SettingsSwitchRow(
+                                title = "Allow Trusted Numbers Without PIN",
+                                subtitle = "Accept commands from trusted senders without PIN",
+                                checked = state.settings.allowTrustedWithoutPin,
+                                onCheckedChange = viewModel::toggleTrustedWithoutPin
+                            )
+                        }
+                    }
+                }
+
+                // Tracking Interval
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("GPS Tracking Interval", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Automatically slows to 60s when battery drops below 15%.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                listOf(10, 30, 60).forEach { secs ->
+                                    FilterChip(
+                                        selected = state.settings.trackingIntervalSeconds == secs,
+                                        onClick = { viewModel.setTrackingInterval(secs) },
+                                        label = { Text("${secs}s") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Trusted Contacts & Lock Message
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("Owner & Trusted Numbers", style = MaterialTheme.typography.titleMedium)
+
+                            OutlinedTextField(
+                                value = ownerPhoneDraft,
+                                onValueChange = { ownerPhoneDraft = it },
+                                label = { Text("Owner Emergency Phone") },
+                                leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = trustedInput,
+                                    onValueChange = { trustedInput = it },
+                                    label = { Text("Add trusted number") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        val cleaned = trustedInput.trim()
+                                        if (cleaned.filter { it.isDigit() }.length >= 4) {
+                                            trustedDraft = (trustedDraft + cleaned).distinct()
+                                            trustedInput = ""
+                                        }
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Add trusted number")
+                                }
+                            }
+
+                            if (trustedDraft.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    trustedDraft.forEach { num ->
+                                        InputChip(
+                                            selected = true,
+                                            onClick = { trustedDraft = trustedDraft - num },
+                                            label = { Text(num) },
+                                            trailingIcon = {
+                                                Icon(
+                                                    Icons.Default.Close,
+                                                    contentDescription = "Remove $num",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = { viewModel.saveContacts(ownerPhoneDraft, trustedDraft) },
+                                enabled = !state.isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_save_contacts_button")
+                            ) {
+                                Text("Save Trusted Contacts")
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                            OutlinedTextField(
+                                value = lockMsgDraft,
+                                onValueChange = { lockMsgDraft = it },
+                                label = { Text("Custom Lock-Screen Return Message") },
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedButton(
+                                onClick = { viewModel.updateLockMessage(lockMsgDraft) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Text("Update Lock Message")
+                            }
+                        }
+                    }
+                }
+
+                // Security PIN & Guides
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = SecuritySurfaceElevated),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Security & Documentation", style = MaterialTheme.typography.titleMedium)
+
+                            FilledTonalButton(
+                                onClick = { showChangePinDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_change_pin_button")
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Change Local Security PIN")
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenBatteryGuide,
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Icon(Icons.Default.PowerSettingsNew, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("OEM Battery & Android 13–15 Guide")
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenPrivacy,
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Policy, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Privacy & Anti-Abuse Policy")
+                            }
+                        }
+                    }
+                }
+
+                // Account & Danger Zone
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = CrimsonContainer.copy(alpha = 0.45f)),
+                        border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Device & Account Control", style = MaterialTheme.typography.titleMedium)
+
+                            OutlinedButton(
+                                onClick = viewModel::signOut,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_sign_out_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Sign Out")
+                            }
+
+                            OutlinedButton(
+                                onClick = { showDeleteDeviceDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_delete_device_button")
+                            ) {
+                                Text("Unregister & Delete This Device", color = CrimsonPrimary)
+                            }
+
+                            Button(
+                                onClick = { showDeleteAccountDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_delete_account_button")
+                            ) {
+                                Icon(Icons.Default.DeleteForever, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Delete Account & Wipe All Cloud Data")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showChangePinDialog) {
+        ChangePinDialog(
+            onDismiss = { showChangePinDialog = false },
+            onConfirm = { oldPin, newPin, confirmPin ->
+                viewModel.changePin(oldPin, newPin, confirmPin)
+                showChangePinDialog = false
+            }
+        )
+    }
+
+    if (showDeleteDeviceDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDeviceDialog = false },
+            title = { Text("Delete Device Registration?") },
+            text = {
+                Text("This removes this device, its GPS history, and its event logs from Firestore and disables SMS protection on this phone.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDeviceDialog = false
+                        viewModel.deleteDevice()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
+                ) { Text("Delete Device") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDeviceDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountDialog = false },
+            title = { Text("Delete Account Permanently?") },
+            text = {
+                Text("All registered devices, GPS locations, event logs, your user profile in Firestore, and your Firebase Auth account will be permanently deleted.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAccountDialog = false
+                        viewModel.deleteAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
+                ) { Text("Delete Everything") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAccountDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun ChangePinDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String) -> Unit
+) {
+    var currentPin by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Change Security PIN") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = currentPin,
+                    onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) currentPin = it },
+                    label = { Text("Current PIN") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                )
+                OutlinedTextField(
+                    value = newPin,
+                    onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) newPin = it },
+                    label = { Text("New PIN (4–8 digits)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                )
+                OutlinedTextField(
+                    value = confirmPin,
+                    onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) confirmPin = it },
+                    label = { Text("Confirm New PIN") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(currentPin, newPin, confirmPin) },
+                colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
+            ) { Text("Save PIN") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

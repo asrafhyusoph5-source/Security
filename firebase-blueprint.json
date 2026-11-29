@@ -1,0 +1,86 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Registered owner account metadata",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "phone": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Registered protected Android device summary",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "model": { "type": "string" },
+        "status": { "type": "string", "enum": ["PROTECTED", "EMERGENCY", "OFFLINE"] },
+        "lastLocation": { "type": "object" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "battery": { "type": "integer" },
+        "networkType": { "type": "string" },
+        "flashlightOn": { "type": "boolean" },
+        "alarmOn": { "type": "boolean" },
+        "trustedNumbers": { "type": "array" },
+        "fcmToken": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "model", "status", "battery", "networkType", "flashlightOn", "alarmOn", "trustedNumbers", "createdAt"]
+    },
+    "LocationPoint": {
+      "title": "LocationPoint",
+      "description": "Timestamped GPS or network location fix during LOCATE or EMERGENCY mode",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "speed": { "type": "number" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "battery": { "type": "integer" },
+        "networkType": { "type": "string" }
+      },
+      "required": ["ownerUid", "lat", "lng", "accuracy", "speed", "timestamp", "battery", "networkType"]
+    },
+    "SecurityEvent": {
+      "title": "SecurityEvent",
+      "description": "Immutable command, PIN failure, lockout, or emergency audit event",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "type": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "details": { "type": "string" },
+        "sender": { "type": "string" },
+        "success": { "type": "boolean" }
+      },
+      "required": ["ownerUid", "type", "timestamp", "details", "success"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": "User",
+      "description": "Owner profile document"
+    },
+    "/devices/{deviceId}": {
+      "schema": "Device",
+      "description": "Protected device status and telemetry summary"
+    },
+    "/devices/{deviceId}/locations/{locationId}": {
+      "schema": "LocationPoint",
+      "description": "GPS tracking history subcollection"
+    },
+    "/devices/{deviceId}/events/{eventId}": {
+      "schema": "SecurityEvent",
+      "description": "Audit log of SMS/FCM commands and PIN attempts"
+    }
+  }
+}
