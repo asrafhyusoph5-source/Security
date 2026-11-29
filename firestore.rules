@@ -1,26 +1,53 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-
-    match /users/{uid} {
-      allow read, write: if signedIn() && request.auth.uid == uid;
+    function signedIn() {
+      return request.auth != null;
     }
 
-    match /devices/{deviceId} {
-      allow get: if signedIn() &&
-        (resource == null || resource.data.ownerUid == request.auth.uid);
-      allow list, delete: if signedIn() &&
-        resource.data.ownerUid == request.auth.uid;
-      allow create: if signedIn() &&
-        request.resource.data.ownerUid == request.auth.uid;
-      allow update: if signedIn() &&
-        resource.data.ownerUid == request.auth.uid &&
-        request.resource.data.ownerUid == request.auth.uid;
+    function isOwnerUid(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
 
-      match /{sub}/{docId} {
-        allow read, write: if signedIn() &&
-          get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerUid == request.auth.uid;
+    function isParentDeviceOwner(deviceId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/devices/$(deviceId))
+        && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Owner profile documents
+    match /users/{uid} {
+      allow read, write: if isOwnerUid(uid);
+    }
+
+    // Registered Android devices (strictly owner-scoped, single-field queries only)
+    match /devices/{deviceId} {
+      allow get: if signedIn() && (resource == null || resource.data.ownerUid == request.auth.uid);
+      allow list, delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid;
+
+      // Location breadcrumbs subcollection
+      match /locations/{locationId} {
+        allow read, write: if isParentDeviceOwner(deviceId);
+      }
+
+      // Security & activity events subcollection
+      match /events/{eventId} {
+        allow read, write: if isParentDeviceOwner(deviceId);
+      }
+
+      // Remote control commands subcollection
+      match /commands/{commandId} {
+        allow read, write: if isParentDeviceOwner(deviceId);
+      }
+
+      // Any additional device subcollections scoped to parent owner
+      match /{subcollection}/{docId} {
+        allow read, write: if isParentDeviceOwner(deviceId);
       }
     }
   }
