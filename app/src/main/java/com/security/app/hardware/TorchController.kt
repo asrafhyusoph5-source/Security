@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.os.PowerManager
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -20,9 +21,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Controls the rear camera LED flash to strobe an international SOS pattern (... --- ...).
- * Supports configurable speed levels (1 = Slow, 2 = Standard SOS, 3 = Rapid) and gracefully
- * handles devices lacking flash hardware or camera access errors.
+ * Controls the rear camera LED flash via CameraManager.setTorchMode (steady ON or SOS strobe).
+ * Holds a partial WakeLock while active so torch/strobe operation continues with screen off
+ * or while the app is in the background.
  */
 @Singleton
 class TorchController @Inject constructor(
@@ -31,6 +32,7 @@ class TorchController @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var strobeJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val _isStrobing = MutableStateFlow(false)
     val isStrobing: StateFlow<Boolean> = _isStrobing.asStateFlow()
@@ -45,13 +47,34 @@ class TorchController @Inject constructor(
         return findFlashCameraId() != null
     }
 
-    fun startSosStrobe(speedLevel: Int = 2) {
+    /**
+     * Turns the back camera flashlight ON steadily using CameraManager.setTorchMode(id, true).
+     */
+    fun startSteadyTorch(): Result<Unit> {
+        strobeJob?.cancel()
+        strobeJob = null
+
+        val cameraId = findFlashCameraId()
+            ?: return Result.failure(IllegalStateException("Flashlight hardware unavailable on this device."))
+
+        acquireWakeLock()
+        val result = setTorchSafe(cameraId, true)
+        if (result.isSuccess) {
+            _isStrobing.value = true
+        } else {
+            _isStrobing.value = false
+            releaseWakeLock()
+        }
+        return result
+    }
+
+    fun startSosStrobe(speedLevel: Int = 2): Result<Unit> {
         val normalizedSpeed = speedLevel.coerceIn(1, 3)
         val speedChanged = activeSpeedLevel != normalizedSpeed
         activeSpeedLevel = normalizedSpeed
 
         if (strobeJob?.isActive == true) {
-            if (!speedChanged) return
+            if (!speedChanged) return Result.success(Unit)
             strobeJob?.cancel()
             strobeJob = null
         }
@@ -60,7 +83,8 @@ class TorchController @Inject constructor(
         if (cameraId == null) {
             Log.w(TAG, "No camera flash hardware available; skipping SOS strobe.")
             _isStrobing.value = false
-            return
+            releaseWakeLock()
+            return Result.failure(IllegalStateException("Flashlight hardware unavailable on this device."))
         }
 
         val dotMs: Long
@@ -92,6 +116,7 @@ class TorchController @Inject constructor(
             }
         }
 
+        acquireWakeLock()
         _isStrobing.value = true
         strobeJob = scope.launch {
             try {
@@ -106,8 +131,10 @@ class TorchController @Inject constructor(
             } finally {
                 setTorchSafe(cameraId, false)
                 _isStrobing.value = false
+                releaseWakeLock()
             }
         }
+        return Result.success(Unit)
     }
 
     fun stopSosStrobe() {
@@ -115,6 +142,7 @@ class TorchController @Inject constructor(
         strobeJob = null
         findFlashCameraId()?.let { setTorchSafe(it, false) }
         _isStrobing.value = false
+        releaseWakeLock()
     }
 
     private suspend fun pulse(cameraId: String, onMs: Long, offMs: Long) {
@@ -124,11 +152,13 @@ class TorchController @Inject constructor(
         delay(offMs)
     }
 
-    private fun setTorchSafe(cameraId: String, enabled: Boolean) {
-        try {
+    private fun setTorchSafe(cameraId: String, enabled: Boolean): Result<Unit> {
+        return try {
             cameraManager.setTorchMode(cameraId, enabled)
+            Result.success(Unit)
         } catch (e: Exception) {
             Log.w(TAG, "Unable to toggle torch ($enabled): ${e.message}")
+            Result.failure(e)
         }
     }
 
@@ -137,7 +167,7 @@ class TorchController @Inject constructor(
             val chars = cameraManager.getCameraCharacteristics(id)
             val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             val lensFacing = chars.get(CameraCharacteristics.LENS_FACING)
-            hasFlash && (lensFacing == CameraCharacteristics.LENS_FACING_BACK || lensFacing == null)
+            hasFlash && lensFacing == CameraCharacteristics.LENS_FACING_BACK
         } ?: cameraManager.cameraIdList.firstOrNull { id ->
             cameraManager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
@@ -145,6 +175,25 @@ class TorchController @Inject constructor(
     } catch (e: Exception) {
         Log.w(TAG, "Error querying camera flash hardware: ${e.message}")
         null
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) return
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Security:TorchWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(60 * 60 * 1000L)
+            }
+        }.onFailure {
+            Log.w(TAG, "Failed acquiring torch WakeLock: ${it.message}")
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
     }
 
     companion object {

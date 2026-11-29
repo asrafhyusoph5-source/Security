@@ -196,16 +196,18 @@ class CommandDispatcher @Inject constructor(
 
     /**
      * Executes remote web dashboard commands from devices/{deviceId}/commands.
-     * Marks commands older than 5 minutes as "expired" and requires an authenticated owner session for STOP_EMERGENCY.
+     * Supports case-insensitive aliases (SIREN/ALARM/SIREN_ON/OFF, FLASHLIGHT/FLASH/TORCH/FLASH_ON/OFF,
+     * etc.), params.enabled/on/state/value, _ON/_OFF suffixes, toggle fallback, and 5m expiry.
      */
     suspend fun handleRemoteCommand(deviceId: String, command: RemoteCommand) {
         if (deviceId.isBlank() || command.id.isBlank()) return
-        val action = command.action.trim().uppercase(Locale.US)
+        val normalizedAction = RemoteCommandParser.normalizeAction(command.action)
+        val actionType = RemoteCommandParser.classifyAction(command.action)
         val createdAtMs = command.createdAt?.toDate()?.time
         if (createdAtMs != null && (System.currentTimeMillis() - createdAtMs) > MAX_REMOTE_COMMAND_AGE_MS) {
-            val expiredMsg = "Ignored expired command ($action > 5m old)."
+            val expiredMsg = "Ignored expired command ($normalizedAction > 5m old)."
             securityRepository.updateCommandStatus(deviceId, command.id, "expired", expiredMsg)
-            remoteControlStatusTracker.recordCommand(action, "expired", expiredMsg)
+            remoteControlStatusTracker.recordCommand(normalizedAction, "expired", expiredMsg)
             securityRepository.logEvent(
                 deviceId = deviceId,
                 type = EventType.REMOTE_COMMAND,
@@ -217,8 +219,8 @@ class CommandDispatcher @Inject constructor(
         }
 
         val config = commandConfigStore.getConfig()
-        when (action) {
-            "START_EMERGENCY" -> {
+        when (actionType) {
+            RemoteActionType.START_EMERGENCY -> {
                 val options = EmergencyExecutionOptions(
                     siren = (command.params["siren"] as? Boolean) ?: true,
                     flashlightSos = (command.params["flashlightSos"] as? Boolean) ?: true,
@@ -235,76 +237,99 @@ class CommandDispatcher @Inject constructor(
                 )
                 val result = "Emergency mode activated."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
-                remoteControlStatusTracker.recordCommand(action, "done", result)
+                remoteControlStatusTracker.recordCommand(normalizedAction, "done", result)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
-            "STOP_EMERGENCY" -> {
+            RemoteActionType.STOP_EMERGENCY -> {
                 val signedInUid = runCatching { firebaseAuth.currentUser?.uid }.getOrNull()
                 if (signedInUid.isNullOrBlank()) {
                     val denied = "Owner sign-in required on device to disarm remotely."
                     securityRepository.updateCommandStatus(deviceId, command.id, "failed", denied)
-                    remoteControlStatusTracker.recordCommand(action, "failed", denied)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "failed", denied)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, denied, "WEB_DASHBOARD", false)
                     return
                 }
                 deactivateEmergency(source = "WEB_DASHBOARD", replyTarget = null)
                 val result = "Emergency mode stopped."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
-                remoteControlStatusTracker.recordCommand(action, "done", result)
+                remoteControlStatusTracker.recordCommand(normalizedAction, "done", result)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
-            "SIREN_ON" -> {
-                val requestedVol = (command.params["volume"] as? Number)?.toInt()?.coerceIn(10, 100) ?: 100
-                sirenController.startSiren(requestedVol)
-                syncLiveDeviceState(deviceId)
-                val result = "Siren turned ON ($requestedVol% alarm volume)."
-                securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
-                remoteControlStatusTracker.recordCommand(action, "done", result)
-                securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
-            }
-
-            "SIREN_OFF" -> {
-                sirenController.stopSiren()
-                syncLiveDeviceState(deviceId)
-                val result = "Siren turned OFF."
-                securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
-                remoteControlStatusTracker.recordCommand(action, "done", result)
-                securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
-            }
-
-            "FLASH_ON" -> {
-                if (!torchController.hasFlashHardware()) {
-                    val result = "Flashlight hardware unavailable on this device."
-                    securityRepository.updateCommandStatus(deviceId, command.id, "failed", result)
-                    remoteControlStatusTracker.recordCommand(action, "failed", result)
-                    securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", false)
-                    return
+            RemoteActionType.SIREN -> {
+                val targetOn = RemoteCommandParser.resolveDesiredToggleState(
+                    rawAction = command.action,
+                    params = command.params,
+                    currentState = sirenController.isPlaying.value
+                )
+                if (targetOn) {
+                    val requestedVol = (command.params["volume"] as? Number)?.toInt()?.coerceIn(10, 100) ?: 100
+                    sirenController.startSiren(requestedVol)
+                    syncLiveDeviceState(deviceId)
+                    val result = if (requestedVol == 100) "Siren ON (max alarm volume)" else "Siren ON ($requestedVol% alarm volume)"
+                    securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "done", result)
+                    securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
+                } else {
+                    sirenController.stopSiren()
+                    syncLiveDeviceState(deviceId)
+                    val result = "Siren OFF"
+                    securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "done", result)
+                    securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
                 }
-                torchController.startSosStrobe(config.strobeSpeedLevel)
-                syncLiveDeviceState(deviceId)
-                val result = "Flashlight SOS turned ON."
-                securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
-                remoteControlStatusTracker.recordCommand(action, "done", result)
-                securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
             }
 
-            "FLASH_OFF" -> {
-                torchController.stopSosStrobe()
-                syncLiveDeviceState(deviceId)
-                val result = "Flashlight turned OFF."
-                securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
-                remoteControlStatusTracker.recordCommand(action, "done", result)
-                securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
+            RemoteActionType.FLASHLIGHT -> {
+                val targetOn = RemoteCommandParser.resolveDesiredToggleState(
+                    rawAction = command.action,
+                    params = command.params,
+                    currentState = torchController.isStrobing.value
+                )
+                if (targetOn) {
+                    if (!torchController.hasFlashHardware()) {
+                        val result = "Flashlight hardware unavailable on this device."
+                        syncLiveDeviceState(deviceId)
+                        securityRepository.updateCommandStatus(deviceId, command.id, "failed", result)
+                        remoteControlStatusTracker.recordCommand(normalizedAction, "failed", result)
+                        securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", false)
+                        return
+                    }
+                    val useSos = RemoteCommandParser.shouldUseSosStrobe(command.params)
+                    val opResult = if (useSos) {
+                        torchController.startSosStrobe(config.strobeSpeedLevel)
+                    } else {
+                        torchController.startSteadyTorch()
+                    }
+                    syncLiveDeviceState(deviceId)
+                    if (opResult.isSuccess) {
+                        val result = if (useSos) "Flashlight SOS ON" else "Flashlight ON"
+                        securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                        remoteControlStatusTracker.recordCommand(normalizedAction, "done", result)
+                        securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
+                    } else {
+                        val err = opResult.exceptionOrNull()?.localizedMessage ?: "Failed turning on flashlight."
+                        securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
+                        remoteControlStatusTracker.recordCommand(normalizedAction, "failed", err)
+                        securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
+                    }
+                } else {
+                    torchController.stopSosStrobe()
+                    syncLiveDeviceState(deviceId)
+                    val result = "Flashlight OFF"
+                    securityRepository.updateCommandStatus(deviceId, command.id, "done", result)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "done", result)
+                    securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, result, "WEB_DASHBOARD", true)
+                }
             }
 
-            "LOCATE_NOW" -> {
+            RemoteActionType.LOCATE_NOW -> {
                 if (!PermissionHelper.hasLocationForegroundPermission(context)) {
                     val err = "Location permission missing on device."
                     securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
                     securityRepository.updateServiceError(deviceId, err)
-                    remoteControlStatusTracker.recordCommand(action, "failed", err)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "failed", err)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
                     return
                 }
@@ -334,7 +359,7 @@ class CommandDispatcher @Inject constructor(
                         loc.accuracy
                     )
                     securityRepository.updateCommandStatus(deviceId, command.id, "done", msg)
-                    remoteControlStatusTracker.recordCommand(action, "done", msg)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "done", msg)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, msg, "WEB_DASHBOARD", true)
                 } else {
                     dispatchLocateReply(
@@ -346,12 +371,12 @@ class CommandDispatcher @Inject constructor(
                     )
                     val msg = "GPS fix queued via background LocateWorker."
                     securityRepository.updateCommandStatus(deviceId, command.id, "done", msg)
-                    remoteControlStatusTracker.recordCommand(action, "done", msg)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "done", msg)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, msg, "WEB_DASHBOARD", true)
                 }
             }
 
-            "SET_INTERVAL" -> {
+            RemoteActionType.SET_INTERVAL -> {
                 val rawSeconds = command.params["seconds"] ?: command.params["intervalSeconds"] ?: command.params["interval"]
                 val parsedSeconds = when (rawSeconds) {
                     is Number -> rawSeconds.toInt()
@@ -362,7 +387,7 @@ class CommandDispatcher @Inject constructor(
                 if (parsedSeconds == null) {
                     val err = "Invalid 'seconds' parameter for SET_INTERVAL."
                     securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
-                    remoteControlStatusTracker.recordCommand(action, "failed", err)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "failed", err)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
                     return
                 }
@@ -372,16 +397,16 @@ class CommandDispatcher @Inject constructor(
                 securityRepository.syncDeviceConfig(deviceId, updatedConfig)
                 val msg = "GPS tracking interval updated to ${parsedSeconds}s."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", msg)
-                remoteControlStatusTracker.recordCommand(action, "done", msg)
+                remoteControlStatusTracker.recordCommand(normalizedAction, "done", msg)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, msg, "WEB_DASHBOARD", true)
             }
 
-            "UPDATE_MESSAGE" -> {
+            RemoteActionType.UPDATE_MESSAGE -> {
                 val newMsg = (command.params["message"] as? String)?.trim().orEmpty()
                 if (newMsg.isEmpty()) {
                     val err = "Empty lock-screen message rejected."
                     securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
-                    remoteControlStatusTracker.recordCommand(action, "failed", err)
+                    remoteControlStatusTracker.recordCommand(normalizedAction, "failed", err)
                     securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
                     return
                 }
@@ -390,14 +415,15 @@ class CommandDispatcher @Inject constructor(
                 syncLiveDeviceState(deviceId)
                 val msg = "Lock-screen return message updated."
                 securityRepository.updateCommandStatus(deviceId, command.id, "done", msg)
-                remoteControlStatusTracker.recordCommand(action, "done", msg)
+                remoteControlStatusTracker.recordCommand(normalizedAction, "done", msg)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, msg, "WEB_DASHBOARD", true)
             }
 
-            else -> {
-                val err = "Unsupported command action: $action"
+            RemoteActionType.UNKNOWN -> {
+                val rawAction = command.action.ifBlank { "<empty>" }
+                val err = "Unsupported command action: $rawAction | params=${command.params}"
                 securityRepository.updateCommandStatus(deviceId, command.id, "failed", err)
-                remoteControlStatusTracker.recordCommand(action, "failed", err)
+                remoteControlStatusTracker.recordCommand(rawAction, "failed", err)
                 securityRepository.logEvent(deviceId, EventType.REMOTE_COMMAND, err, "WEB_DASHBOARD", false)
             }
         }

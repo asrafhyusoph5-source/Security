@@ -73,7 +73,12 @@
       "properties": {
         "action": {
           "type": "string",
-          "enum": ["START_EMERGENCY", "STOP_EMERGENCY", "SIREN_ON", "SIREN_OFF", "FLASH_ON", "FLASH_OFF", "LOCATE_NOW", "SET_INTERVAL", "UPDATE_MESSAGE"]
+          "enum": [
+            "START_EMERGENCY", "STOP_EMERGENCY",
+            "SIREN", "ALARM", "SIREN_ON", "SIREN_OFF", "ALARM_ON", "ALARM_OFF",
+            "FLASHLIGHT", "FLASH", "TORCH", "FLASH_ON", "FLASH_OFF", "FLASHLIGHT_ON", "FLASHLIGHT_OFF",
+            "LOCATE_NOW", "SET_INTERVAL", "UPDATE_MESSAGE"
+          ]
         },
         "params": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },

@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.google.firebase.auth.FirebaseAuth
@@ -74,6 +75,7 @@ class ProtectionService : Service() {
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var authStateListener: FirebaseAuth.AuthStateListener? = null
+    private var hardwareWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -286,9 +288,30 @@ class ProtectionService : Service() {
                 torchController.isStrobing
             ) { sirenOn, flashOn -> sirenOn to flashOn }
                 .distinctUntilChanged()
-                .collect {
+                .collect { (sirenOn, flashOn) ->
+                    updateHardwareWakeLock(sirenOn || flashOn)
                     runCatching { pushLiveHeartbeat(includeLocation = false) }
                 }
+        }
+    }
+
+    private fun updateHardwareWakeLock(keepAwake: Boolean) {
+        runCatching {
+            if (keepAwake) {
+                if (hardwareWakeLock?.isHeld == true) return
+                val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
+                hardwareWakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "Security:ProtectionHardwareWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire(60 * 60 * 1000L)
+                }
+            } else {
+                if (hardwareWakeLock?.isHeld == true) hardwareWakeLock?.release()
+            }
+        }.onFailure {
+            Log.w(TAG, "Hardware WakeLock update failed: ${it.message}")
         }
     }
 
@@ -321,6 +344,7 @@ class ProtectionService : Service() {
         commandsJob?.cancel()
         heartbeatJob?.cancel()
         hardwareSyncJob?.cancel()
+        updateHardwareWakeLock(false)
         remoteControlStatusTracker.setServiceRunning(false)
         remoteControlStatusTracker.setListening(false, "Service stopped")
         serviceScope.cancel()

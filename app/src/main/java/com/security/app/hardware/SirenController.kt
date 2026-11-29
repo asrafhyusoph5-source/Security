@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.PowerManager
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -25,8 +26,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Plays a piercing, continuous dual-tone alarm siren over AudioAttributes.USAGE_ALARM
- * so it bypasses silent/vibrate mode, and enforces the configured STREAM_ALARM volume.
+ * Plays a piercing, continuous dual-tone alarm siren over AudioAttributes.USAGE_ALARM (STREAM_ALARM)
+ * so it bypasses silent/vibrate mode, enforces target alarm volume, and holds a partial WakeLock
+ * while active so playback continues uninterrupted when backgrounded or when the screen is off.
  */
 @Singleton
 class SirenController @Inject constructor(
@@ -36,6 +38,7 @@ class SirenController @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var sirenJob: Job? = null
     private var volumeGuardJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -57,6 +60,7 @@ class SirenController @Inject constructor(
         }
 
         _isPlaying.value = true
+        acquireWakeLock()
 
         if (savedAlarmVolume == null) {
             savedAlarmVolume = runCatching {
@@ -125,6 +129,7 @@ class SirenController @Inject constructor(
                     track?.release()
                 }
                 _isPlaying.value = false
+                releaseWakeLock()
             }
         }
     }
@@ -135,12 +140,32 @@ class SirenController @Inject constructor(
         sirenJob?.cancel()
         sirenJob = null
         _isPlaying.value = false
+        releaseWakeLock()
 
         savedAlarmVolume?.let { prev ->
             runCatching {
                 audioManager.setStreamVolume(AudioManager.STREAM_ALARM, prev, 0)
             }
             savedAlarmVolume = null
+        }
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) return
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Security:SirenWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(60 * 60 * 1000L)
+            }
+        }.onFailure {
+            Log.w(TAG, "Failed acquiring siren WakeLock: ${it.message}")
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
         }
     }
 

@@ -9,6 +9,8 @@ import com.security.app.data.security.CommandConfigStore
 import com.security.app.data.security.PinManager
 import com.security.app.data.security.PinStorageState
 import com.security.app.data.security.PinVerifyResult
+import com.security.app.domain.RemoteActionType
+import com.security.app.domain.RemoteCommandParser
 import com.security.app.service.RemoteControlStatusTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,6 +81,36 @@ class SecurityAppRobolectricTest {
 
         tracker.setMissingPermissions(listOf("Precise Location"))
         assertEquals("Missing permission(s): Precise Location", tracker.status.value.lastError)
+    }
+
+    @Test
+    fun `remote command parser handles all siren and flashlight aliases, params and toggles`() {
+        listOf("siren", "ALARM", "Siren_On", "SIREN_OFF", "alarm_on", "ALARM_OFF").forEach {
+            assertEquals(RemoteActionType.SIREN, RemoteCommandParser.classifyAction(it))
+        }
+        listOf(
+            "flashlight", "FLASH", "torch",
+            "FLASH_ON", "flash_off", "FLASHLIGHT_ON", "Flashlight_Off"
+        ).forEach {
+            assertEquals(RemoteActionType.FLASHLIGHT, RemoteCommandParser.classifyAction(it))
+        }
+        assertEquals(RemoteActionType.UNKNOWN, RemoteCommandParser.classifyAction("REBOOT_DEVICE"))
+
+        // Explicit _ON / _OFF suffix takes precedence over params
+        assertTrue(RemoteCommandParser.resolveDesiredToggleState("SIREN_ON", mapOf("enabled" to false), currentState = true))
+        assertFalse(RemoteCommandParser.resolveDesiredToggleState("FLASHLIGHT_OFF", mapOf("on" to true), currentState = true))
+
+        // Params: enabled, on, state, value
+        assertTrue(RemoteCommandParser.resolveDesiredToggleState("SIREN", mapOf("enabled" to true), currentState = false))
+        assertFalse(RemoteCommandParser.resolveDesiredToggleState("ALARM", mapOf("on" to false), currentState = true))
+        assertTrue(RemoteCommandParser.resolveDesiredToggleState("FLASHLIGHT", mapOf("state" to "on"), currentState = false))
+        assertFalse(RemoteCommandParser.resolveDesiredToggleState("FLASH", mapOf("state" to "OFF"), currentState = true))
+        assertTrue(RemoteCommandParser.resolveDesiredToggleState("TORCH", mapOf("value" to "true"), currentState = false))
+        assertFalse(RemoteCommandParser.resolveDesiredToggleState("TORCH", mapOf("value" to "false"), currentState = true))
+
+        // Toggle when no state param or suffix is supplied
+        assertTrue(RemoteCommandParser.resolveDesiredToggleState("SIREN", emptyMap(), currentState = false))
+        assertFalse(RemoteCommandParser.resolveDesiredToggleState("FLASHLIGHT", emptyMap(), currentState = true))
     }
 
     @Test
