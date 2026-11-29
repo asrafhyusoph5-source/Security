@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "116187491792",
+    "project_id": "security-450e0",
+    "storage_bucket": "security-450e0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:116187491792:android:a341a2d6107ca540819dd5",
+        "android_client_info": {
+          "package_name": "com.security.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAI8wxb76Lm1eHc1bWyNKVlybLfMokc0No"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
