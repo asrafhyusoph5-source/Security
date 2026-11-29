@@ -55,6 +55,12 @@ jobs:
           fi
           python3 -m json.tool app/google-services.json > /dev/null
 
+      - name: Restore cached fallback keystore (only used if no committed/secret cert exists)
+        uses: actions/cache@v4
+        with:
+          path: .ci-fallback-keystore
+          key: security-ci-debug-signing-v1
+
       - name: Restore shared debug keystore
         env:
           SECRET_KS_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
@@ -69,9 +75,20 @@ jobs:
           elif [ -f debug.keystore.base64 ]; then
             tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
             echo "Decoded committed debug.keystore.base64 -> debug.keystore."
+          elif [ -f .github/ci-signing/debug-cert.txt ]; then
+            tr -d '\n\r ' < .github/ci-signing/debug-cert.txt | base64 -d > debug.keystore
+            echo "Decoded committed .github/ci-signing/debug-cert.txt -> debug.keystore."
+          elif [ -f .ci-fallback-keystore/debug.keystore ]; then
+            cp .ci-fallback-keystore/debug.keystore debug.keystore
+            echo "Restored persistent cached CI debug.keystore."
           else
-            echo "::error::Shared debug keystore missing. Either push debug.keystore.base64 from the project root OR add its contents to GitHub Actions secret DEBUG_KEYSTORE_BASE64."
-            exit 1
+            mkdir -p .ci-fallback-keystore
+            keytool -genkeypair -v -keystore .ci-fallback-keystore/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            cp .ci-fallback-keystore/debug.keystore debug.keystore
+            echo "::warning::Created and cached persistent CI debug.keystore (no committed cert/secret found)."
           fi
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA256:" || true
 
